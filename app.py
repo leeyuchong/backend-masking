@@ -28,20 +28,75 @@ FIELD_DEFINITIONS = [
         "name": OBJECT_ID_FIELD,
         "type": "esriFieldTypeOID",
         "alias": OBJECT_ID_FIELD,
+        "domain": None,
+        "editable": False,
+        "nullable": False,
+        "defaultValue": None,
+        "modelName": "System-maintained ObjectID",
     },
     {
         "name": "postal_code",
         "type": "esriFieldTypeString",
         "alias": "postal_code",
         "length": 16,
+        "domain": None,
+        "editable": False,
+        "nullable": False,
+        "defaultValue": None,
+        "modelName": "postal_code",
     },
     {
         "name": "count_display",
         "type": "esriFieldTypeString",
         "alias": "count_display",
         "length": 8,
+        "domain": None,
+        "editable": False,
+        "nullable": False,
+        "defaultValue": None,
+        "modelName": "count_display",
     },
 ]
+GEOMETRY_FIELD = {
+    "name": "shape",
+    "type": "esriFieldTypeGeometry",
+    "alias": "shape",
+    "domain": None,
+    "editable": False,
+    "nullable": True,
+    "defaultValue": None,
+    "modelName": "Geometry",
+}
+DRAWING_INFO = {
+    "renderer": {
+        "type": "simple",
+        "symbol": {
+            "type": "esriSMS",
+            "style": "esriSMSCircle",
+            "color": [34, 94, 168, 204],
+            "size": 10,
+            "outline": {
+                "type": "esriSLS",
+                "style": "esriSLSSolid",
+                "color": [255, 255, 255, 255],
+                "width": 1,
+            },
+        },
+    },
+    "transparency": 0,
+    "labelingInfo": None,
+}
+ADVANCED_QUERY_CAPABILITIES = {
+    "supportsPagination": True,
+    "supportsReturningQueryExtent": False,
+    "supportsStatistics": False,
+    "supportsOrderBy": True,
+    "supportsDistinct": False,
+    "supportsSqlExpression": False,
+    "supportsPercentileStatistics": False,
+    "supportsQueryWithResultType": False,
+    "supportsReturningGeometryCentroid": False,
+}
 
 load_dotenv(ENV_PATH)
 
@@ -210,6 +265,10 @@ def get_extent(connection: psycopg.Connection[Any]) -> dict[str, Any]:
     }
 
 
+def get_initial_extent(extent: dict[str, Any]) -> dict[str, Any]:
+    return dict(extent)
+
+
 def fetch_aggregated_rows(
     connection: psycopg.Connection[Any],
     *,
@@ -285,21 +344,97 @@ def build_features(
 
 
 def layer_metadata(connection: psycopg.Connection[Any]) -> dict[str, Any]:
+    extent = get_extent(connection)
     return {
         "currentVersion": 11.3,
         "id": LAYER_ID,
         "name": LAYER_NAME,
         "type": "Feature Layer",
+        "parentLayer": None,
+        "defaultVisibility": True,
+        "minScale": 0,
+        "maxScale": 0,
         "displayField": "postal_code",
         "description": "Masked aggregate counts by postal code.",
+        "copyrightText": "",
+        "relationships": [],
+        "isDataVersioned": False,
+        "isDataArchived": False,
         "objectIdField": OBJECT_ID_FIELD,
         "geometryType": "esriGeometryPoint",
         "spatialReference": SPATIAL_REFERENCE,
         "fields": FIELD_DEFINITIONS,
+        "geometryField": GEOMETRY_FIELD,
+        "drawingInfo": DRAWING_INFO,
+        "hasM": False,
+        "hasZ": False,
+        "allowGeometryUpdates": False,
+        "hasAttachments": False,
+        "htmlPopupType": "esriServerHTMLPopupTypeNone",
+        "types": [],
+        "templates": [],
         "capabilities": "Query",
         "maxRecordCount": MAX_RECORD_COUNT,
         "supportedQueryFormats": "JSON",
-        "extent": get_extent(connection),
+        "supportsAdvancedQueries": True,
+        "supportsStatistics": False,
+        "supportsRollbackOnFailureParameter": False,
+        "advancedQueryCapabilities": ADVANCED_QUERY_CAPABILITIES,
+        "useStandardizedQueries": True,
+        "dateFieldsTimeReference": {"timeZone": "UTC", "respectsDaylightSaving": False},
+        "extent": extent,
+    }
+
+
+def feature_service_metadata(connection: psycopg.Connection[Any]) -> dict[str, Any]:
+    extent = get_extent(connection)
+    initial_extent = get_initial_extent(extent)
+    return {
+        "currentVersion": 11.3,
+        "serviceDescription": "Phase 1 masked aggregate feature service.",
+        "hasVersionedData": False,
+        "hasArchivedData": False,
+        "supportsDisconnectedEditing": False,
+        "supportsReturnServiceEditsOption": False,
+        "supportsQueryDataElements": False,
+        "datesInUnknownTimezone": False,
+        "syncEnabled": False,
+        "supportedQueryFormats": "JSON",
+        "maxRecordCount": MAX_RECORD_COUNT,
+        "capabilities": "Query",
+        "description": "Masked aggregate counts by postal code.",
+        "copyrightText": "",
+        "spatialReference": SPATIAL_REFERENCE,
+        "initialExtent": initial_extent,
+        "fullExtent": extent,
+        "allowGeometryUpdates": False,
+        "units": "esriDecimalDegrees",
+        "documentInfo": {
+            "Title": SERVICE_NAME,
+            "Author": "backend-masking",
+            "Comments": "Phase 1 masked aggregate feature service.",
+            "Subject": SERVICE_NAME,
+            "Category": "",
+            "Keywords": "masked,aggregate,feature service",
+        },
+        "layers": [
+            {
+                "id": LAYER_ID,
+                "name": LAYER_NAME,
+                "parentLayerId": -1,
+                "defaultVisibility": True,
+                "subLayerIds": None,
+                "minScale": 0,
+                "maxScale": 0,
+                "type": "Feature Layer",
+                "geometryType": "esriGeometryPoint",
+            }
+        ],
+        "tables": [],
+        "relationships": [],
+        "enableZDefaults": False,
+        "allowUpdateWithoutMValues": False,
+        "referenceScale": 0,
     }
 
 
@@ -316,14 +451,11 @@ def healthcheck() -> dict[str, str]:
 @app.get("/FeatureServer")
 def feature_service_root(f: str | None = None) -> dict[str, Any]:
     require_supported_format(f)
-    return {
-        "currentVersion": 11.3,
-        "serviceDescription": "Phase 1 masked aggregate feature service.",
-        "mapName": SERVICE_NAME,
-        "supportedQueryFormats": "JSON",
-        "capabilities": "Query",
-        "layers": [{"id": LAYER_ID, "name": LAYER_NAME}],
-    }
+    with psycopg.connect(get_database_url()) as connection:
+        metadata = feature_service_metadata(connection)
+
+    metadata["mapName"] = SERVICE_NAME
+    return metadata
 
 
 @app.get("/FeatureServer/0")
