@@ -129,6 +129,7 @@ ADVANCED_QUERY_CAPABILITIES = {
     "supportsReturningGeometryCentroid": False,
 }
 QUERY_LOGGER = logging.getLogger("masked_aggregate.query")
+QUERY_LOGGER.setLevel(logging.INFO)
 
 load_dotenv(ENV_PATH)
 
@@ -230,6 +231,18 @@ def parse_int(value: str | None, *, default: int) -> int:
     return parsed
 
 
+def parse_non_negative_int(value: str | None, *, default: int) -> int:
+    if value is None or value == "":
+        return default
+
+    try:
+        parsed = int(str(value), 10)
+    except (TypeError, ValueError):
+        return default
+
+    return parsed if parsed >= 0 else default
+
+
 def parse_out_sr(value: str | None) -> dict[str, int]:
     if value is None or not value.strip():
         return SPATIAL_REFERENCE
@@ -287,6 +300,25 @@ def require_supported_format(value: str | None) -> None:
         )
 
 
+def normalize_where(value: str | None) -> str:
+    if value is None:
+        return ""
+    return value.strip()
+
+
+def is_select_all_where(value: str | None) -> bool:
+    if value is None or value == "":
+        return True
+
+    normalized = str(value).replace(" ", "")
+    while (
+        normalized.startswith("(") and normalized.endswith(")") and len(normalized) >= 2
+    ):
+        normalized = normalized[1:-1]
+
+    return normalized.lower() == "1=1"
+
+
 def parse_where_clause(where: str | None) -> dict[str, str | None]:
     filters: dict[str, str | None] = {
         "gender": None,
@@ -294,12 +326,14 @@ def parse_where_clause(where: str | None) -> dict[str, str | None]:
         "min_date": None,
     }
 
-    if where is None or not where.strip() or where.strip() == "1=1":
+    if is_select_all_where(where):
         return filters
+
+    where_value = where or ""
 
     clauses = [
         clause.strip().strip("()")
-        for clause in re.split(r"\s+AND\s+", where, flags=re.IGNORECASE)
+        for clause in re.split(r"\s+AND\s+", where_value, flags=re.IGNORECASE)
     ]
     for clause in clauses:
         gender_match = re.fullmatch(
@@ -340,20 +374,79 @@ def parse_out_fields(value: str | None) -> list[str]:
     if value is None or not value.strip() or value.strip() == "*":
         return [field["name"] for field in FIELD_DEFINITIONS]
 
-    requested_fields = [field.strip() for field in value.split(",") if field.strip()]
-    invalid_fields = [
-        field for field in requested_fields if field not in ALLOWED_FIELDS
+    requested_fields = [
+        field.strip() for field in str(value).split(",") if field.strip()
     ]
-    if invalid_fields:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Unsupported outFields requested: {', '.join(invalid_fields)}",
-        )
+    allowed_lookup = {field.lower(): field for field in ALLOWED_FIELDS}
+    resolved_fields = [
+        allowed_lookup[field.lower()]
+        for field in requested_fields
+        if field.lower() in allowed_lookup
+    ]
 
-    resolved_fields = list(requested_fields)
     if OBJECT_ID_FIELD not in resolved_fields:
         resolved_fields.insert(0, OBJECT_ID_FIELD)
-    return resolved_fields
+
+    if not resolved_fields:
+        return [OBJECT_ID_FIELD]
+
+    return list(dict.fromkeys(resolved_fields))
+
+
+def parse_object_ids(raw: str | None) -> list[int] | None:
+    if raw is None:
+        return None
+    if raw == "":
+        return []
+
+    parsed_ids: list[int] = []
+    for value in str(raw).split(","):
+        candidate = value.strip()
+        if not candidate:
+            continue
+        try:
+            parsed_ids.append(int(candidate, 10))
+        except ValueError:
+            continue
+    return parsed_ids
+
+
+def apply_object_id_filter(
+    rows: list[dict[str, Any]], raw_object_ids: str | None
+) -> list[dict[str, Any]]:
+    object_ids = parse_object_ids(raw_object_ids)
+    if object_ids is None:
+        return rows
+
+    id_set = set(object_ids)
+    return [row for row in rows if row[OBJECT_ID_FIELD] in id_set]
+
+
+def apply_ordering(
+    rows: list[dict[str, Any]], raw_order_by_fields: str | None
+) -> list[dict[str, Any]]:
+    if not raw_order_by_fields:
+        return sorted(rows, key=lambda row: int(row[OBJECT_ID_FIELD]))
+
+    clauses = [
+        clause.strip()
+        for clause in str(raw_order_by_fields).split(",")
+        if clause.strip()
+    ]
+    if not clauses:
+        return sorted(rows, key=lambda row: int(row[OBJECT_ID_FIELD]))
+
+    first_clause = clauses[0]
+    parts = first_clause.split()
+    field_name = parts[0].lower()
+    descending = len(parts) > 1 and parts[1].lower() == "desc"
+
+    if field_name == OBJECT_ID_FIELD.lower():
+        return sorted(
+            rows, key=lambda row: int(row[OBJECT_ID_FIELD]), reverse=descending
+        )
+
+    return sorted(rows, key=lambda row: int(row[OBJECT_ID_FIELD]))
 
 
 async def read_request_params(
@@ -722,7 +815,11 @@ async def feature_service_query(request: Request) -> dict[str, Any]:
         "method": request.method,
         "query_params": query_params,
         "post_form_params": body_params,
+        "merged_params": params,
         "where": params.get("where"),
+        "raw_where": params.get("where"),
+        "raw_outFields": params.get("outFields"),
+        "raw_objectIds": params.get("objectIds"),
         "geometry": params.get("geometry"),
         "geometryType": params.get("geometryType"),
         "inSR": params.get("inSR"),
@@ -735,6 +832,7 @@ async def feature_service_query(request: Request) -> dict[str, Any]:
         "objectIds": params.get("objectIds"),
         "resultOffset": params.get("resultOffset"),
         "resultRecordCount": params.get("resultRecordCount"),
+        "orderByFields": params.get("orderByFields"),
     }
 
     try:
@@ -745,18 +843,32 @@ async def feature_service_query(request: Request) -> dict[str, Any]:
         return_count_only = parse_bool(params.get("returnCountOnly"), default=False)
         return_ids_only = parse_bool(params.get("returnIdsOnly"), default=False)
         return_extent_only = parse_bool(params.get("returnExtentOnly"), default=False)
-        result_offset = parse_int(params.get("resultOffset"), default=0)
-        result_record_count = parse_int(
+        result_offset = parse_non_negative_int(params.get("resultOffset"), default=0)
+        result_record_count = parse_non_negative_int(
             params.get("resultRecordCount"), default=MAX_RECORD_COUNT
         )
         result_record_count = min(result_record_count, MAX_RECORD_COUNT)
         out_fields = parse_out_fields(params.get("outFields"))
+        normalized_where = normalize_where(params.get("where"))
 
         with psycopg.connect(get_database_url()) as connection:
-            rows = fetch_aggregated_rows(connection, where=params.get("where"))
+            rows = fetch_aggregated_rows(connection, where=normalized_where)
 
-        total_count = len(rows)
+        rows = apply_object_id_filter(rows, params.get("objectIds"))
+        rows = apply_ordering(rows, params.get("orderByFields"))
+
+        rows_before_pagination = len(rows)
+
+        total_count = rows_before_pagination
         paged_rows = rows[result_offset : result_offset + result_record_count]
+        rows_after_pagination = len(paged_rows)
+
+        log_event.update(
+            {
+                "rows_before_pagination": rows_before_pagination,
+                "rows_after_pagination": rows_after_pagination,
+            }
+        )
 
         if return_count_only:
             payload = {"count": total_count}
@@ -773,7 +885,7 @@ async def feature_service_query(request: Request) -> dict[str, Any]:
         if return_ids_only:
             payload = {
                 "objectIdFieldName": OBJECT_ID_FIELD,
-                "objectIds": [row[OBJECT_ID_FIELD] for row in paged_rows],
+                "objectIds": [row[OBJECT_ID_FIELD] for row in rows],
             }
             log_event.update(
                 {
@@ -822,6 +934,7 @@ async def feature_service_query(request: Request) -> dict[str, Any]:
         log_event.update(
             {
                 "response_feature_count": len(payload["features"]),
+                "returned_features": len(payload["features"]),
                 "response_spatial_reference": payload["spatialReference"],
                 "response_status": 200,
             }

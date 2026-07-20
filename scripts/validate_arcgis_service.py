@@ -161,6 +161,81 @@ def validate_service(
         "IDs-only response missing objectIdFieldName",
     )
 
+    data_tab_like = fetch_json(
+        client,
+        (
+            f"{base_url}/0/query?where=1%20%3D%201&outFields=OBJECTID,postal_code,count_display"
+            "&returnGeometry=false&resultOffset=0&resultRecordCount=2000&orderByFields=OBJECTID%20ASC&f=json"
+        ),
+    )
+    assert_condition(
+        len(data_tab_like["features"]) == 3,
+        "Data-tab style GET query should return three features",
+    )
+    assert_condition(
+        "geometry" not in data_tab_like["features"][0],
+        "returnGeometry=false should omit geometry but keep attribute rows",
+    )
+
+    data_tab_post = client.post(
+        f"{base_url}/0/query",
+        data={
+            "where": "1=1",
+            "outFields": "OBJECTID,postal_code,count_display",
+            "returnGeometry": "false",
+            "resultOffset": "0",
+            "resultRecordCount": "2000",
+            "orderByFields": "OBJECTID ASC",
+            "f": "json",
+        },
+    )
+    assert_condition(
+        data_tab_post.status_code == 200,
+        f"Expected 200 from Data-tab style POST query, got {data_tab_post.status_code}",
+    )
+    data_tab_post_payload = data_tab_post.json()
+    assert_condition(
+        len(data_tab_post_payload["features"]) == 3,
+        "Data-tab style POST query should return three features",
+    )
+
+    object_id_followup = fetch_json(
+        client,
+        f"{base_url}/0/query?objectIds=1,2,3&outFields=OBJECTID,postal_code,count_display&returnGeometry=false&f=json",
+    )
+    assert_condition(
+        len(object_id_followup["features"]) == 3,
+        "objectIds follow-up query should return the requested three features",
+    )
+
+    first_page = fetch_json(
+        client,
+        f"{base_url}/0/query?where=1%3D1&outFields=%2A&resultOffset=0&resultRecordCount=2&orderByFields=OBJECTID%20ASC&f=json",
+    )
+    assert_condition(
+        [feature["attributes"]["OBJECTID"] for feature in first_page["features"]]
+        == [1, 2],
+        "First paged query should return OBJECTIDs 1 and 2",
+    )
+    assert_condition(
+        first_page["exceededTransferLimit"] is True,
+        "First paged query should report exceededTransferLimit=true",
+    )
+
+    second_page = fetch_json(
+        client,
+        f"{base_url}/0/query?where=1%3D1&outFields=%2A&resultOffset=2&resultRecordCount=2&orderByFields=OBJECTID%20ASC&f=json",
+    )
+    assert_condition(
+        [feature["attributes"]["OBJECTID"] for feature in second_page["features"]]
+        == [3],
+        "Second paged query should return OBJECTID 3",
+    )
+    assert_condition(
+        second_page["exceededTransferLimit"] is False,
+        "Second paged query should report exceededTransferLimit=false",
+    )
+
     map_viewer_like = fetch_json(
         client,
         (

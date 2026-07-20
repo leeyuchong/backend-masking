@@ -240,6 +240,44 @@ class ArcGISServiceContractTests(unittest.TestCase):
             all("geometry" not in feature for feature in payload["features"])
         )
 
+    def test_data_tab_style_get_query_returns_attribute_rows(self) -> None:
+        response = self.client.get(
+            "/FeatureServer/0/query",
+            params={
+                "where": "1 = 1",
+                "outFields": "OBJECTID,postal_code,count_display",
+                "returnGeometry": "false",
+                "resultOffset": "0",
+                "resultRecordCount": "2000",
+                "orderByFields": "OBJECTID ASC",
+                "f": "json",
+            },
+        )
+        self.assert_json_response(response)
+        payload = response.json()
+        self.assertEqual(len(payload["features"]), 3)
+        self.assertNotIn("geometry", payload["features"][0])
+        self.assertEqual(payload["features"][0]["attributes"]["OBJECTID"], 1)
+
+    def test_data_tab_style_post_query_returns_attribute_rows(self) -> None:
+        response = self.client.post(
+            "/FeatureServer/0/query",
+            data={
+                "where": "1=1",
+                "outFields": "OBJECTID,postal_code,count_display",
+                "returnGeometry": "false",
+                "resultOffset": "0",
+                "resultRecordCount": "2000",
+                "orderByFields": "OBJECTID ASC",
+                "f": "json",
+            },
+        )
+        self.assert_json_response(response)
+        payload = response.json()
+        self.assertEqual(len(payload["features"]), 3)
+        self.assertNotIn("geometry", payload["features"][0])
+        self.assertEqual(payload["features"][0]["attributes"]["OBJECTID"], 1)
+
     def test_map_viewer_style_get_query_ignores_envelope_and_out_sr(self) -> None:
         response = self.client.get(
             "/FeatureServer/0/query",
@@ -315,6 +353,23 @@ class ArcGISServiceContractTests(unittest.TestCase):
         self.assert_json_response(response)
         self.assertEqual(response.json()["objectIds"], [1, 2, 3])
 
+    def test_object_ids_followup_query_returns_matching_rows(self) -> None:
+        response = self.client.get(
+            "/FeatureServer/0/query",
+            params={
+                "objectIds": "1,2,3",
+                "outFields": "OBJECTID,postal_code,count_display",
+                "returnGeometry": "false",
+                "f": "json",
+            },
+        )
+        self.assert_json_response(response)
+        payload = response.json()
+        self.assertEqual(
+            [feature["attributes"]["OBJECTID"] for feature in payload["features"]],
+            [1, 2, 3],
+        )
+
     def test_pagination(self) -> None:
         response = self.client.get(
             "/FeatureServer/0/query",
@@ -331,6 +386,26 @@ class ArcGISServiceContractTests(unittest.TestCase):
         self.assertEqual(len(payload["features"]), 1)
         self.assertTrue(payload["exceededTransferLimit"])
         self.assertEqual(payload["features"][0]["attributes"]["OBJECTID"], 2)
+
+    def test_pagination_second_page(self) -> None:
+        response = self.client.get(
+            "/FeatureServer/0/query",
+            params={
+                "where": "1=1",
+                "outFields": "*",
+                "resultOffset": "2",
+                "resultRecordCount": "2",
+                "orderByFields": "OBJECTID ASC",
+                "f": "json",
+            },
+        )
+        self.assert_json_response(response)
+        payload = response.json()
+        self.assertEqual(
+            [feature["attributes"]["OBJECTID"] for feature in payload["features"]],
+            [3],
+        )
+        self.assertFalse(payload["exceededTransferLimit"])
 
     def test_empty_result(self) -> None:
         response = self.client.get(
