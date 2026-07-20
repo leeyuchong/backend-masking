@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 from copy import deepcopy
@@ -32,6 +33,7 @@ TABLE_NAME = "person_events"
 MAX_RECORD_COUNT = 2000
 MAX_RECORD_COUNT_FACTOR = 1
 SPATIAL_REFERENCE = {"wkid": 4326, "latestWkid": 4326}
+WEB_MERCATOR_SPATIAL_REFERENCE = {"wkid": 102100, "latestWkid": 3857}
 STATIC_EXTENT = {
     "xmin": 103.7,
     "ymin": 1.2,
@@ -229,7 +231,49 @@ def parse_int(value: str | None, *, default: int) -> int:
 
 
 def parse_out_sr(value: str | None) -> dict[str, int]:
+    if value is None or not value.strip():
+        return SPATIAL_REFERENCE
+
+    candidate = value.strip()
+    if candidate in {"3857", "102100"}:
+        return WEB_MERCATOR_SPATIAL_REFERENCE
+
     return SPATIAL_REFERENCE
+
+
+def project_point_to_spatial_reference(
+    x_value: float,
+    y_value: float,
+    spatial_reference: dict[str, int],
+) -> tuple[float, float]:
+    if spatial_reference["wkid"] == 4326:
+        return x_value, y_value
+
+    longitude = max(min(x_value, 180.0), -180.0)
+    latitude = max(min(y_value, 89.999999), -89.999999)
+    x_projected = longitude * 20037508.34 / 180.0
+    y_projected = math.log(math.tan((90.0 + latitude) * math.pi / 360.0))
+    y_projected = y_projected * 20037508.34 / math.pi
+    return x_projected, y_projected
+
+
+def project_extent_to_spatial_reference(
+    extent: dict[str, Any],
+    spatial_reference: dict[str, int],
+) -> dict[str, Any]:
+    xmin, ymin = project_point_to_spatial_reference(
+        extent["xmin"], extent["ymin"], spatial_reference
+    )
+    xmax, ymax = project_point_to_spatial_reference(
+        extent["xmax"], extent["ymax"], spatial_reference
+    )
+    return {
+        "xmin": min(xmin, xmax),
+        "ymin": min(ymin, ymax),
+        "xmax": max(xmin, xmax),
+        "ymax": max(ymin, ymax),
+        "spatialReference": spatial_reference,
+    }
 
 
 def require_supported_format(value: str | None) -> None:
@@ -449,6 +493,7 @@ def build_features(
     *,
     out_fields: list[str],
     return_geometry: bool,
+    spatial_reference: dict[str, int],
 ) -> list[dict[str, Any]]:
     features: list[dict[str, Any]] = []
     for row in rows:
@@ -456,9 +501,12 @@ def build_features(
             "attributes": {field: row[field] for field in out_fields},
         }
         if return_geometry:
+            geometry_x, geometry_y = project_point_to_spatial_reference(
+                row["x"], row["y"], spatial_reference
+            )
             feature["geometry"] = {
-                "x": row["x"],
-                "y": row["y"],
+                "x": geometry_x,
+                "y": geometry_y,
             }
         features.append(feature)
     return features
@@ -696,6 +744,7 @@ async def feature_service_query(request: Request) -> dict[str, Any]:
         return_geometry = parse_bool(params.get("returnGeometry"), default=True)
         return_count_only = parse_bool(params.get("returnCountOnly"), default=False)
         return_ids_only = parse_bool(params.get("returnIdsOnly"), default=False)
+        return_extent_only = parse_bool(params.get("returnExtentOnly"), default=False)
         result_offset = parse_int(params.get("resultOffset"), default=0)
         result_record_count = parse_int(
             params.get("resultRecordCount"), default=MAX_RECORD_COUNT
@@ -736,6 +785,22 @@ async def feature_service_query(request: Request) -> dict[str, Any]:
             log_query_request(log_event)
             return payload
 
+        if return_extent_only:
+            payload = {
+                "extent": project_extent_to_spatial_reference(
+                    static_extent(), response_spatial_reference
+                )
+            }
+            log_event.update(
+                {
+                    "response_feature_count": 0,
+                    "response_spatial_reference": payload["extent"]["spatialReference"],
+                    "response_status": 200,
+                }
+            )
+            log_query_request(log_event)
+            return payload
+
         selected_fields = [
             field for field in FIELD_DEFINITIONS if field["name"] in out_fields
         ]
@@ -750,6 +815,7 @@ async def feature_service_query(request: Request) -> dict[str, Any]:
                 paged_rows,
                 out_fields=out_fields,
                 return_geometry=return_geometry,
+                spatial_reference=response_spatial_reference,
             ),
             "exceededTransferLimit": total_count > result_offset + len(paged_rows),
         }

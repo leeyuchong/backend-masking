@@ -257,8 +257,10 @@ class ArcGISServiceContractTests(unittest.TestCase):
         )
         self.assert_json_response(response)
         payload = response.json()
-        self.assertEqual(payload["spatialReference"]["wkid"], 4326)
+        self.assertEqual(payload["spatialReference"]["wkid"], 102100)
         self.assertEqual(len(payload["features"]), 3)
+        self.assertGreater(payload["features"][0]["geometry"]["x"], 10000000)
+        self.assertGreater(payload["features"][0]["geometry"]["y"], 100000)
 
     def test_map_viewer_style_post_query_form_encoded(self) -> None:
         response = self.client.post(
@@ -277,8 +279,25 @@ class ArcGISServiceContractTests(unittest.TestCase):
         )
         self.assert_json_response(response)
         payload = response.json()
-        self.assertEqual(payload["spatialReference"]["wkid"], 4326)
+        self.assertEqual(payload["spatialReference"]["wkid"], 102100)
         self.assertEqual(len(payload["features"]), 3)
+        self.assertGreater(payload["features"][0]["geometry"]["x"], 10000000)
+        self.assertGreater(payload["features"][0]["geometry"]["y"], 100000)
+
+    def test_return_extent_only(self) -> None:
+        response = self.client.get(
+            "/FeatureServer/0/query",
+            params={
+                "where": "1=1",
+                "returnExtentOnly": "true",
+                "outSR": "102100",
+                "f": "json",
+            },
+        )
+        self.assert_json_response(response)
+        payload = response.json()
+        self.assertIn("extent", payload)
+        self.assertEqual(payload["extent"]["spatialReference"]["wkid"], 102100)
 
     def test_count_only_query(self) -> None:
         response = self.client.get(

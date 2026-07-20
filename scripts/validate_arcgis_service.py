@@ -169,12 +169,20 @@ def validate_service(
         ),
     )
     assert_condition(
-        map_viewer_like["spatialReference"]["wkid"] == 4326,
-        "Map Viewer-style query must still return WKID 4326 during isolation phase",
+        map_viewer_like["spatialReference"]["wkid"] == 102100,
+        "Map Viewer-style query must honor outSR=102100 for response metadata",
     )
     assert_condition(
         len(map_viewer_like["features"]) == 3,
-        "Map Viewer-style query should still return all features during isolation phase",
+        "Map Viewer-style query should still return all features",
+    )
+    assert_condition(
+        map_viewer_like["features"][0]["geometry"]["x"] > 10000000,
+        "Map Viewer-style query should return projected Web Mercator x values",
+    )
+    assert_condition(
+        map_viewer_like["features"][0]["geometry"]["y"] > 100000,
+        "Map Viewer-style query should return projected Web Mercator y values",
     )
 
     post_response = client.post(
@@ -197,12 +205,21 @@ def validate_service(
     )
     post_payload = post_response.json()
     assert_condition(
-        post_payload["spatialReference"]["wkid"] == 4326,
-        "POST query must return WKID 4326 during isolation phase",
+        post_payload["spatialReference"]["wkid"] == 102100,
+        "POST query must honor outSR=102100 for response metadata",
     )
     assert_condition(
         len(post_payload["features"]) == 3,
-        "POST query should return all features during isolation phase",
+        "POST query should return all features",
+    )
+
+    extent_only = fetch_json(
+        client,
+        f"{base_url}/0/query?where=1%3D1&returnExtentOnly=true&outSR=102100&f=json",
+    )
+    assert_condition(
+        extent_only["extent"]["spatialReference"]["wkid"] == 102100,
+        "returnExtentOnly should return an extent in the requested outSR when supported",
     )
 
     return service_root, layer, query
