@@ -97,6 +97,28 @@ class ArcGISServiceContractTests(unittest.TestCase):
             response = self.client.head(path)
             self.assert_json_response(response)
 
+    def test_arcgis_alias_routes(self) -> None:
+        alias_base = "/arcgis/rest/services/masked-aggregate/FeatureServer"
+
+        root_response = self.client.get(f"{alias_base}?f=pjson")
+        self.assert_json_response(root_response)
+        self.assertEqual(root_response.json()["layers"][0]["id"], 0)
+
+        layer_response = self.client.head(f"{alias_base}/0")
+        self.assert_json_response(layer_response)
+
+        query_response = self.client.get(
+            f"{alias_base}/0/query",
+            params={
+                "where": "1=1",
+                "outFields": "*",
+                "returnGeometry": "true",
+                "f": "pjson",
+            },
+        )
+        self.assert_json_response(query_response)
+        self.assertEqual(query_response.json()["objectIdFieldName"], "OBJECTID")
+
     def test_layer_metadata_contract(self) -> None:
         response = self.client.get("/FeatureServer/0?f=pjson")
         self.assert_json_response(response)

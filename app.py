@@ -20,6 +20,7 @@ THRESHOLD = 5
 ENV_PATH = Path(__file__).with_name(".env")
 SERVICE_NAME = "Masked Aggregate Feature Service"
 SERVICE_DESCRIPTION = "Privacy-masked aggregate feature service"
+ARCGIS_ALIAS_BASE = "/arcgis/rest/services/masked-aggregate/FeatureServer"
 LAYER_ID = 0
 LAYER_NAME = "Masked Aggregate"
 OBJECT_ID_FIELD = "OBJECTID"
@@ -584,6 +585,8 @@ def healthcheck() -> dict[str, str]:
 
 @app.api_route("/FeatureServer", methods=["GET", "HEAD"])
 @app.api_route("/FeatureServer/", methods=["GET", "HEAD"])
+@app.api_route(ARCGIS_ALIAS_BASE, methods=["GET", "HEAD"])
+@app.api_route(f"{ARCGIS_ALIAS_BASE}/", methods=["GET", "HEAD"])
 def feature_service_root(f: str | None = None) -> dict[str, Any]:
     require_supported_format(f)
     with psycopg.connect(get_database_url()) as connection:
@@ -592,6 +595,8 @@ def feature_service_root(f: str | None = None) -> dict[str, Any]:
 
 @app.api_route("/FeatureServer/0", methods=["GET", "HEAD"])
 @app.api_route("/FeatureServer/0/", methods=["GET", "HEAD"])
+@app.api_route(f"{ARCGIS_ALIAS_BASE}/0", methods=["GET", "HEAD"])
+@app.api_route(f"{ARCGIS_ALIAS_BASE}/0/", methods=["GET", "HEAD"])
 def feature_service_layer(f: str | None = None) -> dict[str, Any]:
     require_supported_format(f)
     with psycopg.connect(get_database_url()) as connection:
@@ -600,6 +605,8 @@ def feature_service_layer(f: str | None = None) -> dict[str, Any]:
 
 @app.api_route("/FeatureServer/0/query", methods=["GET", "POST"])
 @app.api_route("/FeatureServer/0/query/", methods=["GET", "POST"])
+@app.api_route(f"{ARCGIS_ALIAS_BASE}/0/query", methods=["GET", "POST"])
+@app.api_route(f"{ARCGIS_ALIAS_BASE}/0/query/", methods=["GET", "POST"])
 async def feature_service_query(request: Request) -> dict[str, Any]:
     params = await read_request_params(request)
     require_supported_format(params.get("f"))
