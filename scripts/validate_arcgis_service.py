@@ -97,6 +97,19 @@ def validate_service(
         service_root["tables"] == [], "Service root tables should be present and empty"
     )
     assert_condition(
+        isinstance(layer.get("relationships"), list),
+        "Layer relationships must be an array",
+    )
+    assert_condition(
+        isinstance(layer.get("indexes"), list), "Layer indexes must be an array"
+    )
+    assert_condition(
+        isinstance(layer.get("types"), list), "Layer types must be an array"
+    )
+    assert_condition(
+        isinstance(layer.get("templates"), list), "Layer templates must be an array"
+    )
+    assert_condition(
         layer["type"] == "Feature Layer", "Layer metadata type is not 'Feature Layer'"
     )
     assert_condition(
@@ -106,6 +119,17 @@ def validate_service(
     assert_condition(
         any(field["name"] == "OBJECTID" for field in layer["fields"]),
         "Layer metadata is missing OBJECTID field",
+    )
+    oid_fields = [
+        field for field in layer["fields"] if field["type"] == "esriFieldTypeOID"
+    ]
+    assert_condition(
+        len(oid_fields) == 1,
+        "Layer metadata must contain exactly one esriFieldTypeOID field",
+    )
+    assert_condition(
+        oid_fields[0]["name"] == layer["objectIdField"],
+        "Layer metadata OID field name must match objectIdField",
     )
     assert_condition(
         not any(field["name"] == "count" for field in layer["fields"]),

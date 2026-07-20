@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs
@@ -30,6 +31,13 @@ TABLE_NAME = "person_events"
 MAX_RECORD_COUNT = 2000
 MAX_RECORD_COUNT_FACTOR = 1
 SPATIAL_REFERENCE = {"wkid": 4326, "latestWkid": 4326}
+STATIC_EXTENT = {
+    "xmin": 103.78,
+    "ymin": 1.2901,
+    "xmax": 103.902,
+    "ymax": 1.44,
+    "spatialReference": SPATIAL_REFERENCE,
+}
 ALLOWED_FIELDS = {OBJECT_ID_FIELD, "postal_code", "count_display"}
 UNIQUE_ID_FIELD = {"name": OBJECT_ID_FIELD, "isSystemMaintained": True}
 FIELD_DEFINITIONS = [
@@ -373,6 +381,29 @@ def get_initial_extent(extent: dict[str, Any]) -> dict[str, Any]:
     return dict(extent)
 
 
+def static_extent() -> dict[str, Any]:
+    return deepcopy(STATIC_EXTENT)
+
+
+def validated_field_definitions() -> list[dict[str, Any]]:
+    if not isinstance(FIELD_DEFINITIONS, list) or not FIELD_DEFINITIONS:
+        raise RuntimeError("Layer metadata fields must be a non-empty array.")
+
+    oid_fields = [
+        field for field in FIELD_DEFINITIONS if field.get("type") == "esriFieldTypeOID"
+    ]
+    if len(oid_fields) != 1:
+        raise RuntimeError(
+            "Layer metadata must define exactly one esriFieldTypeOID field."
+        )
+
+    oid_field = oid_fields[0]
+    if oid_field.get("name") != OBJECT_ID_FIELD:
+        raise RuntimeError("The OID field name must match objectIdField.")
+
+    return deepcopy(FIELD_DEFINITIONS)
+
+
 def fetch_aggregated_rows(
     connection: psycopg.Connection[Any],
     *,
@@ -446,8 +477,8 @@ def build_features(
     return features
 
 
-def layer_metadata(connection: psycopg.Connection[Any]) -> dict[str, Any]:
-    extent = get_extent(connection)
+def layer_metadata() -> dict[str, Any]:
+    extent = static_extent()
     return {
         "currentVersion": 11.3,
         "id": LAYER_ID,
@@ -479,7 +510,7 @@ def layer_metadata(connection: psycopg.Connection[Any]) -> dict[str, Any]:
         "subtypeField": "",
         "geometryType": "esriGeometryPoint",
         "spatialReference": SPATIAL_REFERENCE,
-        "fields": FIELD_DEFINITIONS,
+        "fields": validated_field_definitions(),
         "geometryField": GEOMETRY_FIELD,
         "sourceSpatialReference": SPATIAL_REFERENCE,
         "drawingInfo": DRAWING_INFO,
@@ -498,6 +529,7 @@ def layer_metadata(connection: psycopg.Connection[Any]) -> dict[str, Any]:
         "hasGeometryProperties": True,
         "types": [],
         "templates": [],
+        "indexes": [],
         "capabilities": "Query",
         "maxRecordCount": MAX_RECORD_COUNT,
         "standardMaxRecordCount": MAX_RECORD_COUNT,
@@ -516,8 +548,8 @@ def layer_metadata(connection: psycopg.Connection[Any]) -> dict[str, Any]:
     }
 
 
-def feature_service_metadata(connection: psycopg.Connection[Any]) -> dict[str, Any]:
-    extent = get_extent(connection)
+def feature_service_metadata() -> dict[str, Any]:
+    extent = static_extent()
     initial_extent = get_initial_extent(extent)
     return {
         "currentVersion": 11.3,
@@ -632,8 +664,7 @@ def arcgis_rest_services(f: str | None = None) -> dict[str, Any]:
 @app.api_route(f"{ARCGIS_ALIAS_BASE}/", methods=["GET", "HEAD"])
 def feature_service_root(f: str | None = None) -> dict[str, Any]:
     require_supported_format(f)
-    with psycopg.connect(get_database_url()) as connection:
-        return feature_service_metadata(connection)
+    return feature_service_metadata()
 
 
 @app.api_route("/FeatureServer/0", methods=["GET", "HEAD"])
@@ -642,8 +673,7 @@ def feature_service_root(f: str | None = None) -> dict[str, Any]:
 @app.api_route(f"{ARCGIS_ALIAS_BASE}/0/", methods=["GET", "HEAD"])
 def feature_service_layer(f: str | None = None) -> dict[str, Any]:
     require_supported_format(f)
-    with psycopg.connect(get_database_url()) as connection:
-        return layer_metadata(connection)
+    return layer_metadata()
 
 
 @app.api_route("/FeatureServer/0/query", methods=["GET", "POST"])

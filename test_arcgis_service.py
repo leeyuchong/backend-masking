@@ -146,6 +146,18 @@ class ArcGISServiceContractTests(unittest.TestCase):
         self.assertEqual(payload["capabilities"], "Query")
         self.assertEqual(payload["supportedQueryFormats"], "JSON")
         self.assertEqual(payload["extent"]["spatialReference"]["wkid"], 4326)
+        self.assertEqual(payload["relationships"], [])
+        self.assertEqual(payload["indexes"], [])
+        self.assertEqual(payload["types"], [])
+        self.assertEqual(payload["templates"], [])
+
+        self.assertIsInstance(payload["fields"], list)
+        self.assertTrue(payload["fields"])
+        oid_fields = [
+            field for field in payload["fields"] if field["type"] == "esriFieldTypeOID"
+        ]
+        self.assertEqual(len(oid_fields), 1)
+        self.assertEqual(oid_fields[0]["name"], payload["objectIdField"])
 
         fields = {field["name"]: field for field in payload["fields"]}
         self.assertIn("OBJECTID", fields)
@@ -154,6 +166,13 @@ class ArcGISServiceContractTests(unittest.TestCase):
         self.assertNotIn("count", fields)
         self.assertNotIn("gender", fields)
         self.assertNotIn("level", fields)
+
+    def test_service_root_tables_array_is_present(self) -> None:
+        response = self.client.get("/FeatureServer?f=pjson")
+        self.assert_json_response(response)
+        payload = response.json()
+        self.assertIsInstance(payload["tables"], list)
+        self.assertEqual(payload["tables"], [])
 
     def test_query_feature_set_contract(self) -> None:
         response = self.client.get(
