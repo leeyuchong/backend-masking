@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path
@@ -8,26 +9,32 @@ from urllib.parse import parse_qs
 
 import psycopg
 from dotenv import load_dotenv
+from fastapi.exceptions import RequestValidationError
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from psycopg.rows import dict_row
 from psycopg.sql import Identifier, SQL
 
 THRESHOLD = 5
 ENV_PATH = Path(__file__).with_name(".env")
 SERVICE_NAME = "Masked Aggregate Feature Service"
+SERVICE_DESCRIPTION = "Privacy-masked aggregate feature service"
 LAYER_ID = 0
-LAYER_NAME = "Masked Counts by Postal Code"
+LAYER_NAME = "Masked Aggregate"
 OBJECT_ID_FIELD = "OBJECTID"
 TABLE_NAME = "person_events"
 MAX_RECORD_COUNT = 2000
+MAX_RECORD_COUNT_FACTOR = 1
 SPATIAL_REFERENCE = {"wkid": 4326, "latestWkid": 4326}
 ALLOWED_FIELDS = {OBJECT_ID_FIELD, "postal_code", "count_display"}
+UNIQUE_ID_FIELD = {"name": OBJECT_ID_FIELD, "isSystemMaintained": True}
 FIELD_DEFINITIONS = [
     {
         "name": OBJECT_ID_FIELD,
         "type": "esriFieldTypeOID",
         "alias": OBJECT_ID_FIELD,
+        "sqlType": "sqlTypeInteger",
         "domain": None,
         "editable": False,
         "nullable": False,
@@ -37,30 +44,33 @@ FIELD_DEFINITIONS = [
     {
         "name": "postal_code",
         "type": "esriFieldTypeString",
-        "alias": "postal_code",
-        "length": 16,
+        "alias": "Postal Code",
+        "sqlType": "sqlTypeNVarchar",
+        "length": 20,
         "domain": None,
         "editable": False,
-        "nullable": False,
+        "nullable": True,
         "defaultValue": None,
         "modelName": "postal_code",
     },
     {
         "name": "count_display",
         "type": "esriFieldTypeString",
-        "alias": "count_display",
-        "length": 8,
+        "alias": "Count",
+        "sqlType": "sqlTypeNVarchar",
+        "length": 20,
         "domain": None,
         "editable": False,
-        "nullable": False,
+        "nullable": True,
         "defaultValue": None,
         "modelName": "count_display",
     },
 ]
 GEOMETRY_FIELD = {
-    "name": "shape",
+    "name": "Shape",
     "type": "esriFieldTypeGeometry",
-    "alias": "shape",
+    "alias": "Shape",
+    "sqlType": "sqlTypeGeometry",
     "domain": None,
     "editable": False,
     "nullable": True,
@@ -73,11 +83,12 @@ DRAWING_INFO = {
         "symbol": {
             "type": "esriSMS",
             "style": "esriSMSCircle",
-            "color": [34, 94, 168, 204],
-            "size": 10,
+            "color": [0, 122, 194, 180],
+            "size": 8,
+            "angle": 0,
+            "xoffset": 0,
+            "yoffset": 0,
             "outline": {
-                "type": "esriSLS",
-                "style": "esriSLSSolid",
                 "color": [255, 255, 255, 255],
                 "width": 1,
             },
@@ -88,17 +99,27 @@ DRAWING_INFO = {
 }
 ADVANCED_QUERY_CAPABILITIES = {
     "supportsPagination": True,
-    "supportsReturningQueryExtent": False,
+    "supportsTrueCurve": False,
+    "supportsQueryWithDistance": False,
+    "supportsReturningQueryExtent": True,
     "supportsStatistics": False,
     "supportsOrderBy": True,
     "supportsDistinct": False,
-    "supportsSqlExpression": False,
-    "supportsPercentileStatistics": False,
     "supportsQueryWithResultType": False,
+    "supportsSqlExpression": False,
+    "supportsAdvancedQueryRelated": False,
+    "supportsCountDistinct": False,
+    "supportsLod": False,
+    "supportsQueryAnalytic": False,
+    "supportsPercentileStatistics": False,
     "supportsReturningGeometryCentroid": False,
 }
 
 load_dotenv(ENV_PATH)
+
+
+class ArcGISJSONResponse(JSONResponse):
+    media_type = "application/json; charset=utf-8"
 
 
 def _cors_origins() -> list[str]:
@@ -106,7 +127,7 @@ def _cors_origins() -> list[str]:
     return [value.strip() for value in raw_value.split(",") if value.strip()]
 
 
-app = FastAPI(title=SERVICE_NAME)
+app = FastAPI(title=SERVICE_NAME, default_response_class=ArcGISJSONResponse)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins(),
@@ -114,6 +135,50 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+def arcgis_error_payload(
+    status_code: int,
+    details: str | list[str],
+    *,
+    message: str = "Unable to complete operation.",
+) -> dict[str, Any]:
+    detail_list = [details] if isinstance(details, str) else details
+    return {
+        "error": {
+            "code": status_code,
+            "message": message,
+            "details": detail_list,
+        }
+    }
+
+
+@app.exception_handler(HTTPException)
+async def handle_http_exception(_: Request, exc: HTTPException) -> ArcGISJSONResponse:
+    if isinstance(exc.detail, dict) and "error" in exc.detail:
+        payload = exc.detail
+    else:
+        payload = arcgis_error_payload(exc.status_code, str(exc.detail))
+    return ArcGISJSONResponse(status_code=exc.status_code, content=payload)
+
+
+@app.exception_handler(RequestValidationError)
+async def handle_validation_exception(
+    _: Request, exc: RequestValidationError
+) -> ArcGISJSONResponse:
+    details = [error.get("msg", "Invalid request.") for error in exc.errors()]
+    return ArcGISJSONResponse(
+        status_code=400,
+        content=arcgis_error_payload(400, details),
+    )
+
+
+@app.exception_handler(Exception)
+async def handle_unexpected_exception(_: Request, exc: Exception) -> ArcGISJSONResponse:
+    return ArcGISJSONResponse(
+        status_code=500,
+        content=arcgis_error_payload(500, "Internal server error."),
+    )
 
 
 def get_database_url() -> str:
@@ -150,13 +215,43 @@ def parse_int(value: str | None, *, default: int) -> int:
     return parsed
 
 
+def parse_out_sr(value: str | None) -> dict[str, int]:
+    if value is None or not value.strip():
+        return SPATIAL_REFERENCE
+
+    wkid: int | None = None
+    candidate = value.strip()
+    if candidate.isdigit():
+        wkid = int(candidate)
+    elif candidate.startswith("{"):
+        try:
+            decoded = json.loads(candidate)
+        except json.JSONDecodeError as exc:
+            raise HTTPException(
+                status_code=400, detail="Invalid outSR parameter."
+            ) from exc
+        if isinstance(decoded, dict) and isinstance(decoded.get("wkid"), int):
+            wkid = decoded["wkid"]
+
+    if wkid != SPATIAL_REFERENCE["wkid"]:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Unsupported outSR. This service only supports WKID {SPATIAL_REFERENCE['wkid']}."
+            ),
+        )
+
+    return SPATIAL_REFERENCE
+
+
 def require_supported_format(value: str | None) -> None:
     if value is None:
         return
 
     if value.lower() not in {"json", "pjson"}:
         raise HTTPException(
-            status_code=400, detail="Only f=json is supported in Phase 1."
+            status_code=400,
+            detail="Unsupported format. Only f=json and f=pjson are supported.",
         )
 
 
@@ -222,7 +317,11 @@ def parse_out_fields(value: str | None) -> list[str]:
             status_code=400,
             detail=f"Unsupported outFields requested: {', '.join(invalid_fields)}",
         )
-    return requested_fields
+
+    resolved_fields = list(requested_fields)
+    if OBJECT_ID_FIELD not in resolved_fields:
+        resolved_fields.insert(0, OBJECT_ID_FIELD)
+    return resolved_fields
 
 
 async def read_request_params(request: Request) -> dict[str, str]:
@@ -242,7 +341,9 @@ async def read_request_params(request: Request) -> dict[str, str]:
 
 
 def get_extent(connection: psycopg.Connection[Any]) -> dict[str, Any]:
-    sql = f"SELECT MIN(x) AS xmin, MIN(y) AS ymin, MAX(x) AS xmax, MAX(y) AS ymax FROM {TABLE_NAME}"
+    sql = SQL(
+        "SELECT MIN(x) AS xmin, MIN(y) AS ymin, MAX(x) AS xmax, MAX(y) AS ymax FROM {}"
+    ).format(Identifier(TABLE_NAME))
     with connection.cursor(row_factory=dict_row) as cursor:
         cursor.execute(sql)
         row = cursor.fetchone()
@@ -337,7 +438,6 @@ def build_features(
             feature["geometry"] = {
                 "x": row["x"],
                 "y": row["y"],
-                "spatialReference": SPATIAL_REFERENCE,
             }
         features.append(feature)
     return features
@@ -350,6 +450,7 @@ def layer_metadata(connection: psycopg.Connection[Any]) -> dict[str, Any]:
         "id": LAYER_ID,
         "name": LAYER_NAME,
         "type": "Feature Layer",
+        "serviceItemId": "",
         "parentLayer": None,
         "defaultVisibility": True,
         "minScale": 0,
@@ -357,30 +458,56 @@ def layer_metadata(connection: psycopg.Connection[Any]) -> dict[str, Any]:
         "displayField": "postal_code",
         "description": "Masked aggregate counts by postal code.",
         "copyrightText": "",
+        "editingInfo": None,
         "relationships": [],
         "isDataVersioned": False,
         "isDataArchived": False,
+        "hasContingentValuesDefinition": False,
+        "supportsAppend": False,
+        "supportsCalculate": False,
+        "supportsASyncCalculate": False,
+        "supportsTruncate": False,
+        "supportsAttachmentsByUploadId": False,
+        "supportsAttachmentsResizing": False,
         "objectIdField": OBJECT_ID_FIELD,
+        "uniqueIdField": UNIQUE_ID_FIELD,
+        "globalIdField": "",
+        "typeIdField": "",
+        "subtypeField": "",
         "geometryType": "esriGeometryPoint",
         "spatialReference": SPATIAL_REFERENCE,
         "fields": FIELD_DEFINITIONS,
         "geometryField": GEOMETRY_FIELD,
+        "sourceSpatialReference": SPATIAL_REFERENCE,
         "drawingInfo": DRAWING_INFO,
         "hasM": False,
         "hasZ": False,
         "allowGeometryUpdates": False,
         "hasAttachments": False,
-        "htmlPopupType": "esriServerHTMLPopupTypeNone",
+        "htmlPopupType": "esriServerHTMLPopupTypeAsHTMLText",
+        "supportsValidateSql": False,
+        "supportsCoordinatesQuantization": False,
+        "supportsFieldDescriptionProperty": False,
+        "supportsQuantizationEditMode": False,
+        "supportsColumnStoreIndex": False,
+        "supportsApplyEditsWithGlobalIds": False,
+        "supportsReturningQueryGeometry": True,
+        "hasGeometryProperties": True,
         "types": [],
         "templates": [],
         "capabilities": "Query",
         "maxRecordCount": MAX_RECORD_COUNT,
+        "standardMaxRecordCount": MAX_RECORD_COUNT,
+        "tileMaxRecordCount": MAX_RECORD_COUNT,
+        "maxRecordCountFactor": MAX_RECORD_COUNT_FACTOR,
         "supportedQueryFormats": "JSON",
         "supportsAdvancedQueries": True,
         "supportsStatistics": False,
+        "supportsExceedsLimitStatistics": False,
         "supportsRollbackOnFailureParameter": False,
         "advancedQueryCapabilities": ADVANCED_QUERY_CAPABILITIES,
         "useStandardizedQueries": True,
+        "objectIdFieldContainsHashValue": False,
         "dateFieldsTimeReference": {"timeZone": "UTC", "respectsDaylightSaving": False},
         "extent": extent,
     }
@@ -391,28 +518,35 @@ def feature_service_metadata(connection: psycopg.Connection[Any]) -> dict[str, A
     initial_extent = get_initial_extent(extent)
     return {
         "currentVersion": 11.3,
-        "serviceDescription": "Phase 1 masked aggregate feature service.",
+        "serviceDescription": SERVICE_DESCRIPTION,
+        "mapName": "Layers",
+        "description": SERVICE_DESCRIPTION,
+        "supportsDynamicLayers": False,
         "hasVersionedData": False,
         "hasArchivedData": False,
         "supportsDisconnectedEditing": False,
+        "supportsDatumTransformation": False,
+        "supportsRelationshipsResource": False,
         "supportsReturnServiceEditsOption": False,
         "supportsQueryDataElements": False,
         "datesInUnknownTimezone": False,
         "syncEnabled": False,
         "supportedQueryFormats": "JSON",
+        "supportedExportFormats": "",
         "maxRecordCount": MAX_RECORD_COUNT,
+        "maxRecordCountFactor": MAX_RECORD_COUNT_FACTOR,
         "capabilities": "Query",
-        "description": "Masked aggregate counts by postal code.",
         "copyrightText": "",
         "spatialReference": SPATIAL_REFERENCE,
         "initialExtent": initial_extent,
         "fullExtent": extent,
         "allowGeometryUpdates": False,
+        "supportsTrueCurve": False,
         "units": "esriDecimalDegrees",
         "documentInfo": {
             "Title": SERVICE_NAME,
             "Author": "backend-masking",
-            "Comments": "Phase 1 masked aggregate feature service.",
+            "Comments": SERVICE_DESCRIPTION,
             "Subject": SERVICE_NAME,
             "Category": "",
             "Keywords": "masked,aggregate,feature service",
@@ -453,10 +587,7 @@ def healthcheck() -> dict[str, str]:
 def feature_service_root(f: str | None = None) -> dict[str, Any]:
     require_supported_format(f)
     with psycopg.connect(get_database_url()) as connection:
-        metadata = feature_service_metadata(connection)
-
-    metadata["mapName"] = SERVICE_NAME
-    return metadata
+        return feature_service_metadata(connection)
 
 
 @app.get("/FeatureServer/0")
@@ -473,6 +604,7 @@ async def feature_service_query(request: Request) -> dict[str, Any]:
     params = await read_request_params(request)
     require_supported_format(params.get("f"))
 
+    response_spatial_reference = parse_out_sr(params.get("outSR"))
     return_geometry = parse_bool(params.get("returnGeometry"), default=True)
     return_count_only = parse_bool(params.get("returnCountOnly"), default=False)
     return_ids_only = parse_bool(params.get("returnIdsOnly"), default=False)
@@ -480,6 +612,7 @@ async def feature_service_query(request: Request) -> dict[str, Any]:
     result_record_count = parse_int(
         params.get("resultRecordCount"), default=MAX_RECORD_COUNT
     )
+    result_record_count = min(result_record_count, MAX_RECORD_COUNT)
     out_fields = parse_out_fields(params.get("outFields"))
 
     with psycopg.connect(get_database_url()) as connection:
@@ -502,8 +635,10 @@ async def feature_service_query(request: Request) -> dict[str, Any]:
     ]
     return {
         "objectIdFieldName": OBJECT_ID_FIELD,
+        "uniqueIdField": UNIQUE_ID_FIELD,
+        "globalIdFieldName": "",
         "geometryType": "esriGeometryPoint",
-        "spatialReference": SPATIAL_REFERENCE,
+        "spatialReference": response_spatial_reference,
         "fields": selected_fields,
         "features": build_features(
             paged_rows,
