@@ -146,10 +146,22 @@ class ArcGISServiceContractTests(unittest.TestCase):
         self.assertEqual(payload["capabilities"], "Query")
         self.assertEqual(payload["supportedQueryFormats"], "JSON")
         self.assertEqual(payload["extent"]["spatialReference"]["wkid"], 4326)
+        self.assertEqual(payload["extent"]["xmin"], 103.7)
+        self.assertEqual(payload["extent"]["ymin"], 1.2)
+        self.assertEqual(payload["extent"]["xmax"], 104.0)
+        self.assertEqual(payload["extent"]["ymax"], 1.5)
         self.assertEqual(payload["relationships"], [])
         self.assertEqual(payload["indexes"], [])
         self.assertEqual(payload["types"], [])
         self.assertEqual(payload["templates"], [])
+        self.assertEqual(payload["drawingInfo"]["renderer"]["type"], "simple")
+        self.assertEqual(
+            payload["drawingInfo"]["renderer"]["symbol"]["color"], [0, 122, 194, 255]
+        )
+        self.assertEqual(payload["drawingInfo"]["renderer"]["symbol"]["size"], 10)
+        self.assertFalse(
+            payload["advancedQueryCapabilities"]["supportsReturningQueryExtent"]
+        )
 
         self.assertIsInstance(payload["fields"], list)
         self.assertTrue(payload["fields"])
@@ -227,6 +239,46 @@ class ArcGISServiceContractTests(unittest.TestCase):
         self.assertTrue(
             all("geometry" not in feature for feature in payload["features"])
         )
+
+    def test_map_viewer_style_get_query_ignores_envelope_and_out_sr(self) -> None:
+        response = self.client.get(
+            "/FeatureServer/0/query",
+            params={
+                "where": "1=1",
+                "geometry": '{"xmin":11540000,"ymin":135000,"xmax":11580000,"ymax":180000,"spatialReference":{"wkid":102100}}',
+                "geometryType": "esriGeometryEnvelope",
+                "inSR": "102100",
+                "outSR": "102100",
+                "spatialRel": "esriSpatialRelIntersects",
+                "returnGeometry": "true",
+                "outFields": "*",
+                "f": "json",
+            },
+        )
+        self.assert_json_response(response)
+        payload = response.json()
+        self.assertEqual(payload["spatialReference"]["wkid"], 4326)
+        self.assertEqual(len(payload["features"]), 3)
+
+    def test_map_viewer_style_post_query_form_encoded(self) -> None:
+        response = self.client.post(
+            "/FeatureServer/0/query",
+            data={
+                "where": "1=1",
+                "geometry": '{"xmin":11540000,"ymin":135000,"xmax":11580000,"ymax":180000,"spatialReference":{"wkid":102100}}',
+                "geometryType": "esriGeometryEnvelope",
+                "inSR": "102100",
+                "outSR": "102100",
+                "spatialRel": "esriSpatialRelIntersects",
+                "returnGeometry": "true",
+                "outFields": "*",
+                "f": "json",
+            },
+        )
+        self.assert_json_response(response)
+        payload = response.json()
+        self.assertEqual(payload["spatialReference"]["wkid"], 4326)
+        self.assertEqual(len(payload["features"]), 3)
 
     def test_count_only_query(self) -> None:
         response = self.client.get(

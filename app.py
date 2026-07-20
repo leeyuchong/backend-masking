@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from copy import deepcopy
@@ -32,10 +33,10 @@ MAX_RECORD_COUNT = 2000
 MAX_RECORD_COUNT_FACTOR = 1
 SPATIAL_REFERENCE = {"wkid": 4326, "latestWkid": 4326}
 STATIC_EXTENT = {
-    "xmin": 103.78,
-    "ymin": 1.2901,
-    "xmax": 103.902,
-    "ymax": 1.44,
+    "xmin": 103.7,
+    "ymin": 1.2,
+    "xmax": 104.0,
+    "ymax": 1.5,
     "spatialReference": SPATIAL_REFERENCE,
 }
 ALLOWED_FIELDS = {OBJECT_ID_FIELD, "postal_code", "count_display"}
@@ -94,8 +95,8 @@ DRAWING_INFO = {
         "symbol": {
             "type": "esriSMS",
             "style": "esriSMSCircle",
-            "color": [0, 122, 194, 180],
-            "size": 8,
+            "color": [0, 122, 194, 255],
+            "size": 10,
             "angle": 0,
             "xoffset": 0,
             "yoffset": 0,
@@ -112,7 +113,7 @@ ADVANCED_QUERY_CAPABILITIES = {
     "supportsPagination": True,
     "supportsTrueCurve": False,
     "supportsQueryWithDistance": False,
-    "supportsReturningQueryExtent": True,
+    "supportsReturningQueryExtent": False,
     "supportsStatistics": False,
     "supportsOrderBy": True,
     "supportsDistinct": False,
@@ -125,6 +126,7 @@ ADVANCED_QUERY_CAPABILITIES = {
     "supportsPercentileStatistics": False,
     "supportsReturningGeometryCentroid": False,
 }
+QUERY_LOGGER = logging.getLogger("masked_aggregate.query")
 
 load_dotenv(ENV_PATH)
 
@@ -227,31 +229,6 @@ def parse_int(value: str | None, *, default: int) -> int:
 
 
 def parse_out_sr(value: str | None) -> dict[str, int]:
-    if value is None or not value.strip():
-        return SPATIAL_REFERENCE
-
-    wkid: int | None = None
-    candidate = value.strip()
-    if candidate.isdigit():
-        wkid = int(candidate)
-    elif candidate.startswith("{"):
-        try:
-            decoded = json.loads(candidate)
-        except json.JSONDecodeError as exc:
-            raise HTTPException(
-                status_code=400, detail="Invalid outSR parameter."
-            ) from exc
-        if isinstance(decoded, dict) and isinstance(decoded.get("wkid"), int):
-            wkid = decoded["wkid"]
-
-    if wkid != SPATIAL_REFERENCE["wkid"]:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                f"Unsupported outSR. This service only supports WKID {SPATIAL_REFERENCE['wkid']}."
-            ),
-        )
-
     return SPATIAL_REFERENCE
 
 
@@ -335,20 +312,30 @@ def parse_out_fields(value: str | None) -> list[str]:
     return resolved_fields
 
 
-async def read_request_params(request: Request) -> dict[str, str]:
-    params: dict[str, str] = dict(request.query_params)
+async def read_request_params(
+    request: Request,
+) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
+    query_params: dict[str, str] = dict(request.query_params)
+    body_params: dict[str, str] = {}
     if request.method == "POST":
         content_type = request.headers.get("content-type", "")
         if content_type.startswith("application/json"):
             body = await request.json()
-            params.update(
-                {key: str(value) for key, value in body.items() if value is not None}
-            )
+            if isinstance(body, dict):
+                body_params = {
+                    key: str(value) for key, value in body.items() if value is not None
+                }
         else:
             raw_body = (await request.body()).decode()
             parsed = parse_qs(raw_body, keep_blank_values=True)
-            params.update({key: values[-1] for key, values in parsed.items()})
-    return params
+            body_params = {key: values[-1] for key, values in parsed.items()}
+
+    merged_params = {**query_params, **body_params}
+    return merged_params, query_params, body_params
+
+
+def log_query_request(event: dict[str, Any]) -> None:
+    QUERY_LOGGER.info(json.dumps(event, sort_keys=True, default=str))
 
 
 def get_extent(connection: psycopg.Connection[Any]) -> dict[str, Any]:
@@ -681,49 +668,119 @@ def feature_service_layer(f: str | None = None) -> dict[str, Any]:
 @app.api_route(f"{ARCGIS_ALIAS_BASE}/0/query", methods=["GET", "POST"])
 @app.api_route(f"{ARCGIS_ALIAS_BASE}/0/query/", methods=["GET", "POST"])
 async def feature_service_query(request: Request) -> dict[str, Any]:
-    params = await read_request_params(request)
-    require_supported_format(params.get("f"))
-
-    response_spatial_reference = parse_out_sr(params.get("outSR"))
-    return_geometry = parse_bool(params.get("returnGeometry"), default=True)
-    return_count_only = parse_bool(params.get("returnCountOnly"), default=False)
-    return_ids_only = parse_bool(params.get("returnIdsOnly"), default=False)
-    result_offset = parse_int(params.get("resultOffset"), default=0)
-    result_record_count = parse_int(
-        params.get("resultRecordCount"), default=MAX_RECORD_COUNT
-    )
-    result_record_count = min(result_record_count, MAX_RECORD_COUNT)
-    out_fields = parse_out_fields(params.get("outFields"))
-
-    with psycopg.connect(get_database_url()) as connection:
-        rows = fetch_aggregated_rows(connection, where=params.get("where"))
-
-    total_count = len(rows)
-    paged_rows = rows[result_offset : result_offset + result_record_count]
-
-    if return_count_only:
-        return {"count": total_count}
-
-    if return_ids_only:
-        return {
-            "objectIdFieldName": OBJECT_ID_FIELD,
-            "objectIds": [row[OBJECT_ID_FIELD] for row in paged_rows],
-        }
-
-    selected_fields = [
-        field for field in FIELD_DEFINITIONS if field["name"] in out_fields
-    ]
-    return {
-        "objectIdFieldName": OBJECT_ID_FIELD,
-        "uniqueIdField": UNIQUE_ID_FIELD,
-        "globalIdFieldName": "",
-        "geometryType": "esriGeometryPoint",
-        "spatialReference": response_spatial_reference,
-        "fields": selected_fields,
-        "features": build_features(
-            paged_rows,
-            out_fields=out_fields,
-            return_geometry=return_geometry,
-        ),
-        "exceededTransferLimit": total_count > result_offset + len(paged_rows),
+    params, query_params, body_params = await read_request_params(request)
+    log_event: dict[str, Any] = {
+        "handler": "feature_service_query",
+        "method": request.method,
+        "query_params": query_params,
+        "post_form_params": body_params,
+        "where": params.get("where"),
+        "geometry": params.get("geometry"),
+        "geometryType": params.get("geometryType"),
+        "inSR": params.get("inSR"),
+        "outSR": params.get("outSR"),
+        "spatialRel": params.get("spatialRel"),
+        "returnGeometry": params.get("returnGeometry"),
+        "returnCountOnly": params.get("returnCountOnly"),
+        "returnIdsOnly": params.get("returnIdsOnly"),
+        "returnExtentOnly": params.get("returnExtentOnly"),
+        "objectIds": params.get("objectIds"),
+        "resultOffset": params.get("resultOffset"),
+        "resultRecordCount": params.get("resultRecordCount"),
     }
+
+    try:
+        require_supported_format(params.get("f"))
+
+        response_spatial_reference = parse_out_sr(params.get("outSR"))
+        return_geometry = parse_bool(params.get("returnGeometry"), default=True)
+        return_count_only = parse_bool(params.get("returnCountOnly"), default=False)
+        return_ids_only = parse_bool(params.get("returnIdsOnly"), default=False)
+        result_offset = parse_int(params.get("resultOffset"), default=0)
+        result_record_count = parse_int(
+            params.get("resultRecordCount"), default=MAX_RECORD_COUNT
+        )
+        result_record_count = min(result_record_count, MAX_RECORD_COUNT)
+        out_fields = parse_out_fields(params.get("outFields"))
+
+        with psycopg.connect(get_database_url()) as connection:
+            rows = fetch_aggregated_rows(connection, where=params.get("where"))
+
+        total_count = len(rows)
+        paged_rows = rows[result_offset : result_offset + result_record_count]
+
+        if return_count_only:
+            payload = {"count": total_count}
+            log_event.update(
+                {
+                    "response_feature_count": 0,
+                    "response_spatial_reference": None,
+                    "response_status": 200,
+                }
+            )
+            log_query_request(log_event)
+            return payload
+
+        if return_ids_only:
+            payload = {
+                "objectIdFieldName": OBJECT_ID_FIELD,
+                "objectIds": [row[OBJECT_ID_FIELD] for row in paged_rows],
+            }
+            log_event.update(
+                {
+                    "response_feature_count": 0,
+                    "response_spatial_reference": None,
+                    "response_status": 200,
+                }
+            )
+            log_query_request(log_event)
+            return payload
+
+        selected_fields = [
+            field for field in FIELD_DEFINITIONS if field["name"] in out_fields
+        ]
+        payload = {
+            "objectIdFieldName": OBJECT_ID_FIELD,
+            "uniqueIdField": UNIQUE_ID_FIELD,
+            "globalIdFieldName": "",
+            "geometryType": "esriGeometryPoint",
+            "spatialReference": response_spatial_reference,
+            "fields": selected_fields,
+            "features": build_features(
+                paged_rows,
+                out_fields=out_fields,
+                return_geometry=return_geometry,
+            ),
+            "exceededTransferLimit": total_count > result_offset + len(paged_rows),
+        }
+        log_event.update(
+            {
+                "response_feature_count": len(payload["features"]),
+                "response_spatial_reference": payload["spatialReference"],
+                "response_status": 200,
+            }
+        )
+        log_query_request(log_event)
+        return payload
+    except HTTPException as exc:
+        log_event.update(
+            {
+                "response_feature_count": 0,
+                "response_spatial_reference": None,
+                "response_status": exc.status_code,
+                "exception": str(exc.detail),
+            }
+        )
+        log_query_request(log_event)
+        raise
+    except Exception as exc:
+        log_event.update(
+            {
+                "response_feature_count": 0,
+                "response_spatial_reference": None,
+                "response_status": 500,
+                "exception": repr(exc),
+            }
+        )
+        log_query_request(log_event)
+        raise

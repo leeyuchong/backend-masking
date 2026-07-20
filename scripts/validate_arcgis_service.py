@@ -136,6 +136,14 @@ def validate_service(
         "Layer metadata must not advertise a raw count field",
     )
     assert_condition(
+        layer["extent"]["spatialReference"]["wkid"] == 4326,
+        "Layer extent WKID must be 4326",
+    )
+    assert_condition(
+        layer["advancedQueryCapabilities"]["supportsReturningQueryExtent"] is False,
+        "supportsReturningQueryExtent must be false when returnExtentOnly is not implemented",
+    )
+    assert_condition(
         query["objectIdFieldName"] == "OBJECTID",
         "Query response missing objectIdFieldName",
     )
@@ -151,6 +159,50 @@ def validate_service(
     assert_condition(
         ids_only["objectIdFieldName"] == "OBJECTID",
         "IDs-only response missing objectIdFieldName",
+    )
+
+    map_viewer_like = fetch_json(
+        client,
+        (
+            f"{base_url}/0/query?where=1%3D1&geometry=%7B%22xmin%22%3A11540000%2C%22ymin%22%3A135000%2C%22xmax%22%3A11580000%2C%22ymax%22%3A180000%2C%22spatialReference%22%3A%7B%22wkid%22%3A102100%7D%7D"
+            "&geometryType=esriGeometryEnvelope&inSR=102100&outSR=102100&spatialRel=esriSpatialRelIntersects&returnGeometry=true&outFields=%2A&f=json"
+        ),
+    )
+    assert_condition(
+        map_viewer_like["spatialReference"]["wkid"] == 4326,
+        "Map Viewer-style query must still return WKID 4326 during isolation phase",
+    )
+    assert_condition(
+        len(map_viewer_like["features"]) == 3,
+        "Map Viewer-style query should still return all features during isolation phase",
+    )
+
+    post_response = client.post(
+        f"{base_url}/0/query",
+        data={
+            "where": "1=1",
+            "geometry": '{"xmin":11540000,"ymin":135000,"xmax":11580000,"ymax":180000,"spatialReference":{"wkid":102100}}',
+            "geometryType": "esriGeometryEnvelope",
+            "inSR": "102100",
+            "outSR": "102100",
+            "spatialRel": "esriSpatialRelIntersects",
+            "returnGeometry": "true",
+            "outFields": "*",
+            "f": "json",
+        },
+    )
+    assert_condition(
+        post_response.status_code == 200,
+        f"Expected 200 from POST query, got {post_response.status_code}",
+    )
+    post_payload = post_response.json()
+    assert_condition(
+        post_payload["spatialReference"]["wkid"] == 4326,
+        "POST query must return WKID 4326 during isolation phase",
+    )
+    assert_condition(
+        len(post_payload["features"]) == 3,
+        "POST query should return all features during isolation phase",
     )
 
     return service_root, layer, query
