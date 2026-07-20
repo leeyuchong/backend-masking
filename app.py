@@ -449,6 +449,7 @@ def healthcheck() -> dict[str, str]:
 
 
 @app.get("/FeatureServer")
+@app.get("/FeatureServer/")
 def feature_service_root(f: str | None = None) -> dict[str, Any]:
     require_supported_format(f)
     with psycopg.connect(get_database_url()) as connection:
@@ -459,6 +460,7 @@ def feature_service_root(f: str | None = None) -> dict[str, Any]:
 
 
 @app.get("/FeatureServer/0")
+@app.get("/FeatureServer/0/")
 def feature_service_layer(f: str | None = None) -> dict[str, Any]:
     require_supported_format(f)
     with psycopg.connect(get_database_url()) as connection:
@@ -466,6 +468,7 @@ def feature_service_layer(f: str | None = None) -> dict[str, Any]:
 
 
 @app.api_route("/FeatureServer/0/query", methods=["GET", "POST"])
+@app.api_route("/FeatureServer/0/query/", methods=["GET", "POST"])
 async def feature_service_query(request: Request) -> dict[str, Any]:
     params = await read_request_params(request)
     require_supported_format(params.get("f"))
