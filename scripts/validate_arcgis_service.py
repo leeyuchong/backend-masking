@@ -13,7 +13,9 @@ def assert_condition(condition: bool, message: str) -> None:
         raise AssertionError(message)
 
 
-def fetch_json(client: httpx.Client, url: str, *, expected_status: int = 200) -> dict[str, Any]:
+def fetch_json(
+    client: httpx.Client, url: str, *, expected_status: int = 200
+) -> dict[str, Any]:
     response = client.get(url)
     assert_condition(
         response.status_code == expected_status,
@@ -26,7 +28,9 @@ def fetch_json(client: httpx.Client, url: str, *, expected_status: int = 200) ->
     return response.json()
 
 
-def validate_service(base_url: str, *, verify: bool) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+def validate_service(
+    base_url: str, *, verify: bool
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     with httpx.Client(verify=verify, timeout=30.0) as client:
         service_root = fetch_json(client, f"{base_url}?f=pjson")
         layer = fetch_json(client, f"{base_url}/0?f=pjson")
@@ -34,35 +38,74 @@ def validate_service(base_url: str, *, verify: bool) -> tuple[dict[str, Any], di
             client,
             f"{base_url}/0/query?where=1%3D1&outFields=%2A&returnGeometry=true&f=pjson",
         )
-        count_only = fetch_json(client, f"{base_url}/0/query?where=1%3D1&returnCountOnly=true&f=pjson")
-        ids_only = fetch_json(client, f"{base_url}/0/query?where=1%3D1&returnIdsOnly=true&f=pjson")
+        count_only = fetch_json(
+            client, f"{base_url}/0/query?where=1%3D1&returnCountOnly=true&f=pjson"
+        )
+        ids_only = fetch_json(
+            client, f"{base_url}/0/query?where=1%3D1&returnIdsOnly=true&f=pjson"
+        )
 
         invalid = client.get(f"{base_url}/0/query?where=bogus&outFields=%2A&f=pjson")
-        assert_condition(invalid.status_code == 400, f"Expected 400 from invalid query, got {invalid.status_code}")
+        assert_condition(
+            invalid.status_code == 400,
+            f"Expected 400 from invalid query, got {invalid.status_code}",
+        )
         invalid_payload = invalid.json()
-        assert_condition("error" in invalid_payload, "Invalid query did not return an ArcGIS JSON error object")
+        assert_condition(
+            "error" in invalid_payload,
+            "Invalid query did not return an ArcGIS JSON error object",
+        )
 
-    assert_condition(service_root["layers"][0]["id"] == 0, "Service root does not advertise layer 0")
-    assert_condition(service_root["tables"] == [], "Service root tables should be present and empty")
-    assert_condition(layer["type"] == "Feature Layer", "Layer metadata type is not 'Feature Layer'")
-    assert_condition(layer["objectIdField"] == "OBJECTID", "Layer metadata objectIdField is incorrect")
-    assert_condition(any(field["name"] == "OBJECTID" for field in layer["fields"]), "Layer metadata is missing OBJECTID field")
+    assert_condition(
+        service_root["layers"][0]["id"] == 0, "Service root does not advertise layer 0"
+    )
+    assert_condition(
+        service_root["tables"] == [], "Service root tables should be present and empty"
+    )
+    assert_condition(
+        layer["type"] == "Feature Layer", "Layer metadata type is not 'Feature Layer'"
+    )
+    assert_condition(
+        layer["objectIdField"] == "OBJECTID",
+        "Layer metadata objectIdField is incorrect",
+    )
+    assert_condition(
+        any(field["name"] == "OBJECTID" for field in layer["fields"]),
+        "Layer metadata is missing OBJECTID field",
+    )
     assert_condition(
         not any(field["name"] == "count" for field in layer["fields"]),
         "Layer metadata must not advertise a raw count field",
     )
-    assert_condition(query["objectIdFieldName"] == "OBJECTID", "Query response missing objectIdFieldName")
-    assert_condition(all("count_display" in feature["attributes"] for feature in query["features"]), "Query response missing count_display")
-    assert_condition(all("geometry" in feature for feature in query["features"]), "Query response is missing geometry")
+    assert_condition(
+        query["objectIdFieldName"] == "OBJECTID",
+        "Query response missing objectIdFieldName",
+    )
+    assert_condition(
+        all("count_display" in feature["attributes"] for feature in query["features"]),
+        "Query response missing count_display",
+    )
+    assert_condition(
+        all("geometry" in feature for feature in query["features"]),
+        "Query response is missing geometry",
+    )
     assert_condition("count" in count_only, "Count-only response missing count")
-    assert_condition(ids_only["objectIdFieldName"] == "OBJECTID", "IDs-only response missing objectIdFieldName")
+    assert_condition(
+        ids_only["objectIdFieldName"] == "OBJECTID",
+        "IDs-only response missing objectIdFieldName",
+    )
 
     return service_root, layer, query
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Validate an ArcGIS-style FeatureServer contract.")
-    parser.add_argument("base_url", help="FeatureServer base URL, for example https://host/FeatureServer")
+    parser = argparse.ArgumentParser(
+        description="Validate an ArcGIS-style FeatureServer contract."
+    )
+    parser.add_argument(
+        "base_url",
+        help="FeatureServer base URL, for example https://host/FeatureServer",
+    )
     parser.add_argument(
         "--insecure",
         action="store_true",
@@ -70,7 +113,9 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    service_root, layer, query = validate_service(args.base_url.rstrip("/"), verify=not args.insecure)
+    service_root, layer, query = validate_service(
+        args.base_url.rstrip("/"), verify=not args.insecure
+    )
 
     print("SERVICE ROOT")
     print(json.dumps(service_root, indent=2))
