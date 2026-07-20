@@ -92,6 +92,11 @@ class ArcGISServiceContractTests(unittest.TestCase):
             self.assertEqual(payload["initialExtent"]["spatialReference"]["wkid"], 4326)
             self.assertEqual(payload["fullExtent"]["spatialReference"]["wkid"], 4326)
 
+    def test_metadata_endpoints_support_head(self) -> None:
+        for path in ["/FeatureServer", "/FeatureServer/0"]:
+            response = self.client.head(path)
+            self.assert_json_response(response)
+
     def test_layer_metadata_contract(self) -> None:
         response = self.client.get("/FeatureServer/0?f=pjson")
         self.assert_json_response(response)

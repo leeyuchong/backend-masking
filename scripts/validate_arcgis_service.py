@@ -28,10 +28,24 @@ def fetch_json(
     return response.json()
 
 
+def validate_head(client: httpx.Client, url: str) -> None:
+    response = client.head(url)
+    assert_condition(
+        response.status_code == 200,
+        f"Expected 200 from HEAD {url}, got {response.status_code}",
+    )
+    assert_condition(
+        response.headers.get("content-type", "").startswith("application/json"),
+        f"Expected JSON content type from HEAD {url}, got {response.headers.get('content-type')}",
+    )
+
+
 def validate_service(
     base_url: str, *, verify: bool
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     with httpx.Client(verify=verify, timeout=30.0) as client:
+        validate_head(client, base_url)
+        validate_head(client, f"{base_url}/0")
         service_root = fetch_json(client, f"{base_url}?f=pjson")
         layer = fetch_json(client, f"{base_url}/0?f=pjson")
         query = fetch_json(

@@ -582,16 +582,16 @@ def healthcheck() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.get("/FeatureServer")
-@app.get("/FeatureServer/")
+@app.api_route("/FeatureServer", methods=["GET", "HEAD"])
+@app.api_route("/FeatureServer/", methods=["GET", "HEAD"])
 def feature_service_root(f: str | None = None) -> dict[str, Any]:
     require_supported_format(f)
     with psycopg.connect(get_database_url()) as connection:
         return feature_service_metadata(connection)
 
 
-@app.get("/FeatureServer/0")
-@app.get("/FeatureServer/0/")
+@app.api_route("/FeatureServer/0", methods=["GET", "HEAD"])
+@app.api_route("/FeatureServer/0/", methods=["GET", "HEAD"])
 def feature_service_layer(f: str | None = None) -> dict[str, Any]:
     require_supported_format(f)
     with psycopg.connect(get_database_url()) as connection:
