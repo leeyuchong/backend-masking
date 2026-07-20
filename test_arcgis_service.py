@@ -119,6 +119,21 @@ class ArcGISServiceContractTests(unittest.TestCase):
         self.assert_json_response(query_response)
         self.assertEqual(query_response.json()["objectIdFieldName"], "OBJECTID")
 
+    def test_arcgis_rest_info_routes(self) -> None:
+        info_response = self.client.get("/arcgis/rest/info?f=pjson")
+        self.assert_json_response(info_response)
+        info_payload = info_response.json()
+        self.assertEqual(info_payload["currentVersion"], 11.3)
+        self.assertIn("authInfo", info_payload)
+
+        services_head = self.client.head("/arcgis/rest/services")
+        self.assert_json_response(services_head)
+
+        services_response = self.client.get("/arcgis/rest/services?f=pjson")
+        self.assert_json_response(services_response)
+        services_payload = services_response.json()
+        self.assertEqual(services_payload["services"][0]["name"], "masked-aggregate")
+
     def test_layer_metadata_contract(self) -> None:
         response = self.client.get("/FeatureServer/0?f=pjson")
         self.assert_json_response(response)

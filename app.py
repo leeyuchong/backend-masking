@@ -21,6 +21,8 @@ ENV_PATH = Path(__file__).with_name(".env")
 SERVICE_NAME = "Masked Aggregate Feature Service"
 SERVICE_DESCRIPTION = "Privacy-masked aggregate feature service"
 ARCGIS_ALIAS_BASE = "/arcgis/rest/services/masked-aggregate/FeatureServer"
+ARCGIS_REST_INFO_PATH = "/arcgis/rest/info"
+ARCGIS_REST_SERVICES_PATH = "/arcgis/rest/services"
 LAYER_ID = 0
 LAYER_NAME = "Masked Aggregate"
 OBJECT_ID_FIELD = "OBJECTID"
@@ -573,6 +575,33 @@ def feature_service_metadata(connection: psycopg.Connection[Any]) -> dict[str, A
     }
 
 
+def arcgis_rest_info_metadata() -> dict[str, Any]:
+    return {
+        "currentVersion": 11.3,
+        "fullVersion": "11.3",
+        "soapUrl": None,
+        "secureSoapUrl": None,
+        "authInfo": {
+            "isTokenBasedSecurity": False,
+            "tokenServicesUrl": None,
+            "shortLivedTokenValidity": 60,
+        },
+    }
+
+
+def arcgis_rest_services_metadata() -> dict[str, Any]:
+    return {
+        "currentVersion": 11.3,
+        "folders": [],
+        "services": [
+            {
+                "name": "masked-aggregate",
+                "type": "FeatureServer",
+            }
+        ],
+    }
+
+
 @app.get("/")
 def root() -> dict[str, str]:
     return {"service": SERVICE_NAME, "status": "ok"}
@@ -581,6 +610,20 @@ def root() -> dict[str, str]:
 @app.get("/healthz")
 def healthcheck() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.api_route(ARCGIS_REST_INFO_PATH, methods=["GET", "HEAD"])
+@app.api_route(f"{ARCGIS_REST_INFO_PATH}/", methods=["GET", "HEAD"])
+def arcgis_rest_info(f: str | None = None) -> dict[str, Any]:
+    require_supported_format(f)
+    return arcgis_rest_info_metadata()
+
+
+@app.api_route(ARCGIS_REST_SERVICES_PATH, methods=["GET", "HEAD"])
+@app.api_route(f"{ARCGIS_REST_SERVICES_PATH}/", methods=["GET", "HEAD"])
+def arcgis_rest_services(f: str | None = None) -> dict[str, Any]:
+    require_supported_format(f)
+    return arcgis_rest_services_metadata()
 
 
 @app.api_route("/FeatureServer", methods=["GET", "HEAD"])

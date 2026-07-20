@@ -44,6 +44,26 @@ def validate_service(
     base_url: str, *, verify: bool
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     with httpx.Client(verify=verify, timeout=30.0) as client:
+        if "/arcgis/rest/services/" in base_url:
+            rest_root = base_url.split("/arcgis/rest/services/", 1)[0]
+            validate_head(client, f"{rest_root}/arcgis/rest/info")
+            validate_head(client, f"{rest_root}/arcgis/rest/services")
+            rest_info = fetch_json(client, f"{rest_root}/arcgis/rest/info?f=pjson")
+            services_directory = fetch_json(
+                client, f"{rest_root}/arcgis/rest/services?f=pjson"
+            )
+            assert_condition(
+                rest_info["currentVersion"] == 11.3,
+                "ArcGIS REST info currentVersion mismatch",
+            )
+            assert_condition(
+                any(
+                    service["name"] == "masked-aggregate"
+                    for service in services_directory["services"]
+                ),
+                "ArcGIS REST services directory is missing masked-aggregate",
+            )
+
         validate_head(client, base_url)
         validate_head(client, f"{base_url}/0")
         service_root = fetch_json(client, f"{base_url}?f=pjson")
