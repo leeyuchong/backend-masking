@@ -216,3 +216,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+.auth/
+*.storageState.json
+.env
+screenshots/
+.playwright-mcp

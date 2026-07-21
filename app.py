@@ -248,6 +248,29 @@ def parse_out_sr(value: str | None) -> dict[str, int]:
         return SPATIAL_REFERENCE
 
     candidate = value.strip()
+
+    if candidate.startswith("{"):
+        try:
+            decoded = json.loads(candidate)
+        except (ValueError, TypeError):
+            decoded = None
+
+        if isinstance(decoded, dict):
+            wkid = decoded.get("wkid")
+            if not wkid:
+                wkid = decoded.get("latestWkid")
+
+            try:
+                wkid = int(wkid)
+            except (TypeError, ValueError):
+                wkid = None
+
+            if wkid in {102100, 3857}:
+                return WEB_MERCATOR_SPATIAL_REFERENCE
+            if wkid == 4326:
+                return SPATIAL_REFERENCE
+            return SPATIAL_REFERENCE
+
     if candidate in {"3857", "102100"}:
         return WEB_MERCATOR_SPATIAL_REFERENCE
 

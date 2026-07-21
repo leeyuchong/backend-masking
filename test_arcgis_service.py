@@ -278,6 +278,32 @@ class ArcGISServiceContractTests(unittest.TestCase):
         self.assertNotIn("geometry", payload["features"][0])
         self.assertEqual(payload["features"][0]["attributes"]["OBJECTID"], 1)
 
+    def test_map_viewer_object_out_sr_projects_to_web_mercator(self) -> None:
+        out_sr = (
+            '{"wkid":102100,"falseM":-100000,"falseX":-20037700,'
+            '"falseY":-30241100,"falseZ":-100000,"mTolerance":0.001,'
+            '"mUnits":10000,"xyTolerance":0.001,"xyUnits":10000,'
+            '"zTolerance":0.001,"zUnits":10000}'
+        )
+        response = self.client.get(
+            "/FeatureServer/0/query",
+            params={
+                "where": "1=1",
+                "outFields": "OBJECTID",
+                "returnGeometry": "true",
+                "f": "json",
+                "outSR": out_sr,
+            },
+        )
+        self.assert_json_response(response)
+        payload = response.json()
+        self.assertEqual(payload["spatialReference"]["wkid"], 102100)
+        features = payload["features"]
+        self.assertEqual(len(features), 3)
+        for feature in features:
+            self.assertGreater(feature["geometry"]["x"], 10_000_000)
+            self.assertGreater(feature["geometry"]["y"], 100_000)
+
     def test_map_viewer_style_get_query_ignores_envelope_and_out_sr(self) -> None:
         response = self.client.get(
             "/FeatureServer/0/query",
@@ -431,6 +457,59 @@ class ArcGISServiceContractTests(unittest.TestCase):
         self.assertIn("error", payload)
         self.assertEqual(payload["error"]["code"], 400)
         self.assertEqual(payload["error"]["message"], "Unable to complete operation.")
+
+
+class ParseOutSrTests(unittest.TestCase):
+    def test_none_returns_default(self) -> None:
+        self.assertEqual(
+            service_app.parse_out_sr(None), service_app.SPATIAL_REFERENCE
+        )
+
+    def test_empty_string_returns_default(self) -> None:
+        self.assertEqual(
+            service_app.parse_out_sr(""), service_app.SPATIAL_REFERENCE
+        )
+
+    def test_plain_4326_returns_default(self) -> None:
+        self.assertEqual(
+            service_app.parse_out_sr("4326"), service_app.SPATIAL_REFERENCE
+        )
+
+    def test_plain_102100_returns_web_mercator(self) -> None:
+        self.assertEqual(
+            service_app.parse_out_sr("102100"),
+            service_app.WEB_MERCATOR_SPATIAL_REFERENCE,
+        )
+
+    def test_plain_3857_returns_web_mercator(self) -> None:
+        self.assertEqual(
+            service_app.parse_out_sr("3857"),
+            service_app.WEB_MERCATOR_SPATIAL_REFERENCE,
+        )
+
+    def test_map_viewer_json_object_returns_web_mercator(self) -> None:
+        out_sr = (
+            '{"wkid":102100,"falseM":-100000,"falseX":-20037700,'
+            '"falseY":-30241100,"falseZ":-100000,"mTolerance":0.001,'
+            '"mUnits":10000,"xyTolerance":0.001,"xyUnits":10000,'
+            '"zTolerance":0.001,"zUnits":10000}'
+        )
+        self.assertEqual(
+            service_app.parse_out_sr(out_sr),
+            service_app.WEB_MERCATOR_SPATIAL_REFERENCE,
+        )
+
+    def test_json_object_wkid_4326_returns_default(self) -> None:
+        self.assertEqual(
+            service_app.parse_out_sr('{"wkid":4326}'),
+            service_app.SPATIAL_REFERENCE,
+        )
+
+    def test_json_object_latest_wkid_3857_returns_web_mercator(self) -> None:
+        self.assertEqual(
+            service_app.parse_out_sr('{"latestWkid":3857}'),
+            service_app.WEB_MERCATOR_SPATIAL_REFERENCE,
+        )
 
 
 if __name__ == "__main__":
