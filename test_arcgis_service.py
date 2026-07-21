@@ -162,6 +162,7 @@ class ArcGISServiceContractTests(unittest.TestCase):
         self.assertFalse(
             payload["advancedQueryCapabilities"]["supportsReturningQueryExtent"]
         )
+        self.assertTrue(payload["advancedQueryCapabilities"]["supportsDistinct"])
 
         self.assertIsInstance(payload["fields"], list)
         self.assertTrue(payload["fields"])
@@ -176,8 +177,10 @@ class ArcGISServiceContractTests(unittest.TestCase):
         self.assertEqual(fields["OBJECTID"]["type"], "esriFieldTypeOID")
         self.assertEqual(fields["count_display"]["type"], "esriFieldTypeString")
         self.assertNotIn("count", fields)
-        self.assertNotIn("gender", fields)
-        self.assertNotIn("level", fields)
+        self.assertIn("gender", fields)
+        self.assertEqual(fields["gender"]["type"], "esriFieldTypeString")
+        self.assertIn("level", fields)
+        self.assertEqual(fields["level"]["type"], "esriFieldTypeString")
 
     def test_service_root_tables_array_is_present(self) -> None:
         response = self.client.get("/FeatureServer?f=pjson")
@@ -457,6 +460,82 @@ class ArcGISServiceContractTests(unittest.TestCase):
         self.assertIn("error", payload)
         self.assertEqual(payload["error"]["code"], 400)
         self.assertEqual(payload["error"]["message"], "Unable to complete operation.")
+
+    def test_distinct_values_gender(self) -> None:
+        response = self.client.get(
+            "/FeatureServer/0/query",
+            params={
+                "where": "1=1",
+                "outFields": "gender",
+                "returnDistinctValues": "true",
+                "returnGeometry": "false",
+                "f": "json",
+            },
+        )
+        self.assert_json_response(response)
+        payload = response.json()
+        self.assertEqual([field["name"] for field in payload["fields"]], ["gender"])
+        values = sorted(
+            feature["attributes"]["gender"] for feature in payload["features"]
+        )
+        self.assertEqual(values, ["F", "M"])
+        self.assertTrue(
+            all("geometry" not in feature for feature in payload["features"])
+        )
+
+    def test_distinct_values_level(self) -> None:
+        response = self.client.get(
+            "/FeatureServer/0/query",
+            params={
+                "where": "1=1",
+                "outFields": "level",
+                "returnDistinctValues": "true",
+                "returnGeometry": "false",
+                "f": "json",
+            },
+        )
+        self.assert_json_response(response)
+        payload = response.json()
+        self.assertEqual([field["name"] for field in payload["fields"]], ["level"])
+        values = sorted(
+            feature["attributes"]["level"] for feature in payload["features"]
+        )
+        self.assertEqual(values, ["S1", "S2"])
+        self.assertTrue(
+            all("geometry" not in feature for feature in payload["features"])
+        )
+
+    def test_distinct_values_respects_where(self) -> None:
+        response = self.client.get(
+            "/FeatureServer/0/query",
+            params={
+                "where": "level = 'S2'",
+                "outFields": "gender",
+                "returnDistinctValues": "true",
+                "f": "json",
+            },
+        )
+        self.assert_json_response(response)
+        payload = response.json()
+        values = sorted(
+            feature["attributes"]["gender"] for feature in payload["features"]
+        )
+        self.assertEqual(values, ["F"])
+
+    def test_distinct_values_unsupported_field_returns_400(self) -> None:
+        response = self.client.get(
+            "/FeatureServer/0/query",
+            params={
+                "where": "1=1",
+                "outFields": "postal_code",
+                "returnDistinctValues": "true",
+                "f": "json",
+            },
+        )
+        self.assert_json_response(response, status_code=400)
+        payload = response.json()
+        self.assertIn("error", payload)
+        self.assertEqual(payload["error"]["code"], 400)
 
 
 class ParseOutSrTests(unittest.TestCase):

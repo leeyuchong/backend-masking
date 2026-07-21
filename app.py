@@ -42,6 +42,7 @@ STATIC_EXTENT = {
     "spatialReference": SPATIAL_REFERENCE,
 }
 ALLOWED_FIELDS = {OBJECT_ID_FIELD, "postal_code", "count_display"}
+DISTINCT_ALLOWED_COLUMNS = {"gender", "level"}
 UNIQUE_ID_FIELD = {"name": OBJECT_ID_FIELD, "isSystemMaintained": True}
 FIELD_DEFINITIONS = [
     {
@@ -91,6 +92,32 @@ GEOMETRY_FIELD = {
     "defaultValue": None,
     "modelName": "Geometry",
 }
+FILTER_FIELD_DEFINITIONS = [
+    {
+        "name": "gender",
+        "type": "esriFieldTypeString",
+        "alias": "Gender",
+        "sqlType": "sqlTypeNVarchar",
+        "length": 1,
+        "domain": None,
+        "editable": False,
+        "nullable": True,
+        "defaultValue": None,
+        "modelName": "gender",
+    },
+    {
+        "name": "level",
+        "type": "esriFieldTypeString",
+        "alias": "Level",
+        "sqlType": "sqlTypeNVarchar",
+        "length": 2,
+        "domain": None,
+        "editable": False,
+        "nullable": True,
+        "defaultValue": None,
+        "modelName": "level",
+    },
+]
 DRAWING_INFO = {
     "renderer": {
         "type": "simple",
@@ -118,7 +145,7 @@ ADVANCED_QUERY_CAPABILITIES = {
     "supportsReturningQueryExtent": False,
     "supportsStatistics": False,
     "supportsOrderBy": True,
-    "supportsDistinct": False,
+    "supportsDistinct": True,
     "supportsQueryWithResultType": False,
     "supportsSqlExpression": False,
     "supportsAdvancedQueryRelated": False,
@@ -604,6 +631,46 @@ def fetch_aggregated_rows(
         return list(cursor.fetchall())
 
 
+def fetch_distinct_values(
+    connection: psycopg.Connection[Any],
+    *,
+    column: str,
+    where: str | None,
+) -> list[Any]:
+    filters = parse_where_clause(where)
+    clauses = [SQL("1=1")]
+    params: list[Any] = []
+    if filters["gender"] is not None:
+        clauses.append(SQL("gender = %s"))
+        params.append(filters["gender"])
+    if filters["level"] is not None:
+        clauses.append(SQL("level = %s"))
+        params.append(filters["level"])
+    if filters["min_date"] is not None:
+        clauses.append(SQL("event_date >= %s"))
+        params.append(filters["min_date"])
+    where_sql = SQL(" AND ").join(clauses)
+    sql = SQL(
+        "SELECT DISTINCT {col} AS value FROM {tbl} "
+        "WHERE {where} AND {col} IS NOT NULL ORDER BY {col}"
+    ).format(col=Identifier(column), tbl=Identifier(TABLE_NAME), where=where_sql)
+    with connection.cursor(row_factory=dict_row) as cursor:
+        cursor.execute(sql, params)
+        return [row["value"] for row in cursor.fetchall()]
+
+
+def resolve_distinct_column(raw_out_fields: str | None) -> str:
+    requested = [f.strip() for f in str(raw_out_fields or "").split(",") if f.strip()]
+    lookup = {c.lower(): c for c in DISTINCT_ALLOWED_COLUMNS}
+    for field in requested:
+        if field.lower() in lookup:
+            return lookup[field.lower()]
+    raise HTTPException(
+        status_code=400,
+        detail="returnDistinctValues is supported only for the gender and level fields.",
+    )
+
+
 def build_features(
     rows: list[dict[str, Any]],
     *,
@@ -661,7 +728,7 @@ def layer_metadata() -> dict[str, Any]:
         "subtypeField": "",
         "geometryType": "esriGeometryPoint",
         "spatialReference": SPATIAL_REFERENCE,
-        "fields": validated_field_definitions(),
+        "fields": validated_field_definitions() + deepcopy(FILTER_FIELD_DEFINITIONS),
         "geometryField": GEOMETRY_FIELD,
         "sourceSpatialReference": SPATIAL_REFERENCE,
         "drawingInfo": DRAWING_INFO,
@@ -852,6 +919,7 @@ async def feature_service_query(request: Request) -> dict[str, Any]:
         "returnCountOnly": params.get("returnCountOnly"),
         "returnIdsOnly": params.get("returnIdsOnly"),
         "returnExtentOnly": params.get("returnExtentOnly"),
+        "returnDistinctValues": params.get("returnDistinctValues"),
         "objectIds": params.get("objectIds"),
         "resultOffset": params.get("resultOffset"),
         "resultRecordCount": params.get("resultRecordCount"),
@@ -866,6 +934,7 @@ async def feature_service_query(request: Request) -> dict[str, Any]:
         return_count_only = parse_bool(params.get("returnCountOnly"), default=False)
         return_ids_only = parse_bool(params.get("returnIdsOnly"), default=False)
         return_extent_only = parse_bool(params.get("returnExtentOnly"), default=False)
+        return_distinct = parse_bool(params.get("returnDistinctValues"), default=False)
         result_offset = parse_non_negative_int(params.get("resultOffset"), default=0)
         result_record_count = parse_non_negative_int(
             params.get("resultRecordCount"), default=MAX_RECORD_COUNT
@@ -873,6 +942,36 @@ async def feature_service_query(request: Request) -> dict[str, Any]:
         result_record_count = min(result_record_count, MAX_RECORD_COUNT)
         out_fields = parse_out_fields(params.get("outFields"))
         normalized_where = normalize_where(params.get("where"))
+
+        if return_distinct:
+            column = resolve_distinct_column(params.get("outFields"))
+            with psycopg.connect(get_database_url()) as connection:
+                distinct_values = fetch_distinct_values(
+                    connection, column=column, where=normalized_where
+                )
+            field_def = next(
+                deepcopy(field)
+                for field in FILTER_FIELD_DEFINITIONS
+                if field["name"] == column
+            )
+            payload = {
+                "objectIdFieldName": OBJECT_ID_FIELD,
+                "uniqueIdField": UNIQUE_ID_FIELD,
+                "globalIdFieldName": "",
+                "fields": [field_def],
+                "features": [
+                    {"attributes": {column: value}} for value in distinct_values
+                ],
+            }
+            log_event.update(
+                {
+                    "response_feature_count": len(payload["features"]),
+                    "response_spatial_reference": None,
+                    "response_status": 200,
+                }
+            )
+            log_query_request(log_event)
+            return payload
 
         with psycopg.connect(get_database_url()) as connection:
             rows = fetch_aggregated_rows(connection, where=normalized_where)
