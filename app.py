@@ -369,35 +369,112 @@ def is_select_all_where(value: str | None) -> bool:
     return normalized.lower() == "1=1"
 
 
-def parse_where_clause(where: str | None) -> dict[str, str | None]:
-    filters: dict[str, str | None] = {
-        "gender": None,
-        "level": None,
-        "min_date": None,
-    }
+FILTERABLE_COLUMNS = {"gender", "level"}
 
+
+def _parse_quoted_literal(text: str) -> str | None:
+    match = re.fullmatch(r"'(?P<value>[^']*)'", text.strip())
+    if not match:
+        return None
+    return match.group("value")
+
+
+def _parse_quoted_literal_list(text: str) -> list[str] | None:
+    items = [item.strip() for item in text.split(",")]
+    if not items or any(not item for item in items):
+        return None
+    values: list[str] = []
+    for item in items:
+        value = _parse_quoted_literal(item)
+        if value is None:
+            return None
+        values.append(value)
+    return values
+
+
+def parse_where_clause(where: str | None) -> list[tuple[str, str, Any]]:
+    """Parse an AND-combined where clause into (column, operator, value) filters.
+
+    Supported grammar, per AND-combined clause:
+      - <col> = 'value'
+      - <col> <> 'value'
+      - <col> IN ('v1', 'v2', ...)
+      - <col> NOT IN ('v1', 'v2', ...)
+      - <col> IS NULL
+      - <col> IS NOT NULL
+      - event_date >= 'YYYY-MM-DD'
+    <col> must be one of FILTERABLE_COLUMNS (gender, level) for every operator
+    except event_date's >=. No OR/nesting is supported. gender/level values are
+    upper-cased to match how they are stored.
+    """
     if is_select_all_where(where):
-        return filters
+        return []
 
-    where_value = where or ""
+    def _strip_wrapping_parens(clause: str) -> str:
+        clause = clause.strip()
+        while clause.startswith("(") and clause.endswith(")") and len(clause) >= 2:
+            clause = clause[1:-1].strip()
+        return clause
 
     clauses = [
-        clause.strip().strip("()")
-        for clause in re.split(r"\s+AND\s+", where_value, flags=re.IGNORECASE)
+        _strip_wrapping_parens(clause)
+        for clause in re.split(r"\s+AND\s+", where or "", flags=re.IGNORECASE)
     ]
-    for clause in clauses:
-        gender_match = re.fullmatch(
-            r"gender\s*=\s*'(?P<value>M|F)'", clause, re.IGNORECASE
-        )
-        if gender_match:
-            filters["gender"] = gender_match.group("value").upper()
-            continue
 
-        level_match = re.fullmatch(
-            r"level\s*=\s*'(?P<value>S[1-5])'", clause, re.IGNORECASE
-        )
-        if level_match:
-            filters["level"] = level_match.group("value").upper()
+    filters: list[tuple[str, str, Any]] = []
+    for clause in clauses:
+        matched = False
+        for column in FILTERABLE_COLUMNS:
+            if re.fullmatch(rf"{column}\s+IS\s+NOT\s+NULL", clause, re.IGNORECASE):
+                filters.append((column, "IS NOT NULL", None))
+                matched = True
+                break
+            if re.fullmatch(rf"{column}\s+IS\s+NULL", clause, re.IGNORECASE):
+                filters.append((column, "IS NULL", None))
+                matched = True
+                break
+
+            not_in_match = re.fullmatch(
+                rf"{column}\s+NOT\s+IN\s*\((?P<values>.*)\)", clause, re.IGNORECASE
+            )
+            if not_in_match:
+                values = _parse_quoted_literal_list(not_in_match.group("values"))
+                if values is not None:
+                    filters.append((column, "NOT IN", [v.upper() for v in values]))
+                    matched = True
+                    break
+
+            in_match = re.fullmatch(
+                rf"{column}\s+IN\s*\((?P<values>.*)\)", clause, re.IGNORECASE
+            )
+            if in_match:
+                values = _parse_quoted_literal_list(in_match.group("values"))
+                if values is not None:
+                    filters.append((column, "IN", [v.upper() for v in values]))
+                    matched = True
+                    break
+
+            ne_match = re.fullmatch(
+                rf"{column}\s*<>\s*(?P<literal>'.*')", clause, re.IGNORECASE
+            )
+            if ne_match:
+                value = _parse_quoted_literal(ne_match.group("literal"))
+                if value is not None:
+                    filters.append((column, "<>", value.upper()))
+                    matched = True
+                    break
+
+            eq_match = re.fullmatch(
+                rf"{column}\s*=\s*(?P<literal>'.*')", clause, re.IGNORECASE
+            )
+            if eq_match:
+                value = _parse_quoted_literal(eq_match.group("literal"))
+                if value is not None:
+                    filters.append((column, "=", value.upper()))
+                    matched = True
+                    break
+
+        if matched:
             continue
 
         date_match = re.fullmatch(
@@ -406,18 +483,53 @@ def parse_where_clause(where: str | None) -> dict[str, str | None]:
             re.IGNORECASE,
         )
         if date_match:
-            filters["min_date"] = date_match.group("value")
+            filters.append(("event_date", ">=", date_match.group("value")))
             continue
 
         raise HTTPException(
             status_code=400,
             detail=(
-                "Unsupported where clause. Phase 1 accepts only AND-combined filters on "
-                "gender, level, and event_date >= 'YYYY-MM-DD'."
+                "Unsupported where clause. Accepts AND-combined filters on gender/level "
+                "(=, <>, IN, NOT IN, IS NULL, IS NOT NULL) and event_date >= 'YYYY-MM-DD'."
             ),
         )
 
     return filters
+
+
+def build_where_sql(filters: list[tuple[str, str, Any]]) -> tuple[SQL, list[Any]]:
+    clauses = [SQL("1=1")]
+    params: list[Any] = []
+    for column, operator, value in filters:
+        col_ident = Identifier(column)
+        if operator == "IS NULL":
+            clauses.append(SQL("{col} IS NULL").format(col=col_ident))
+        elif operator == "IS NOT NULL":
+            clauses.append(SQL("{col} IS NOT NULL").format(col=col_ident))
+        elif operator == "=":
+            clauses.append(SQL("{col} = %s").format(col=col_ident))
+            params.append(value)
+        elif operator == "<>":
+            clauses.append(SQL("{col} <> %s").format(col=col_ident))
+            params.append(value)
+        elif operator == ">=":
+            clauses.append(SQL("{col} >= %s").format(col=col_ident))
+            params.append(value)
+        elif operator == "IN":
+            placeholders = SQL(", ").join(SQL("%s") for _ in value)
+            clauses.append(
+                SQL("{col} IN ({vals})").format(col=col_ident, vals=placeholders)
+            )
+            params.extend(value)
+        elif operator == "NOT IN":
+            placeholders = SQL(", ").join(SQL("%s") for _ in value)
+            clauses.append(
+                SQL("{col} NOT IN ({vals})").format(col=col_ident, vals=placeholders)
+            )
+            params.extend(value)
+        else:
+            raise AssertionError(f"Unhandled where-clause operator: {operator}")
+    return SQL(" AND ").join(clauses), params
 
 
 def parse_out_fields(value: str | None) -> list[str]:
@@ -585,22 +697,8 @@ def fetch_aggregated_rows(
     threshold: int = THRESHOLD,
 ) -> list[dict[str, Any]]:
     filters = parse_where_clause(where)
-    clauses = [SQL("1=1")]
-    params: list[Any] = [threshold]
-
-    if filters["gender"] is not None:
-        clauses.append(SQL("gender = %s"))
-        params.append(filters["gender"])
-
-    if filters["level"] is not None:
-        clauses.append(SQL("level = %s"))
-        params.append(filters["level"])
-
-    if filters["min_date"] is not None:
-        clauses.append(SQL("event_date >= %s"))
-        params.append(filters["min_date"])
-
-    where_sql = SQL(" AND ").join(clauses)
+    where_sql, filter_params = build_where_sql(filters)
+    params: list[Any] = [threshold, *filter_params]
 
     sql = SQL("""
         WITH aggregated AS (
@@ -638,18 +736,7 @@ def fetch_distinct_values(
     where: str | None,
 ) -> list[Any]:
     filters = parse_where_clause(where)
-    clauses = [SQL("1=1")]
-    params: list[Any] = []
-    if filters["gender"] is not None:
-        clauses.append(SQL("gender = %s"))
-        params.append(filters["gender"])
-    if filters["level"] is not None:
-        clauses.append(SQL("level = %s"))
-        params.append(filters["level"])
-    if filters["min_date"] is not None:
-        clauses.append(SQL("event_date >= %s"))
-        params.append(filters["min_date"])
-    where_sql = SQL(" AND ").join(clauses)
+    where_sql, params = build_where_sql(filters)
     sql = SQL(
         "SELECT DISTINCT {col} AS value FROM {tbl} "
         "WHERE {where} AND {col} IS NOT NULL ORDER BY {col}"
@@ -667,7 +754,7 @@ def resolve_distinct_column(raw_out_fields: str | None) -> str:
             return lookup[field.lower()]
     raise HTTPException(
         status_code=400,
-        detail="returnDistinctValues is supported only for the gender and level fields.",
+        detail="Distinct values are supported only for the gender and level fields.",
     )
 
 
@@ -693,6 +780,10 @@ def build_features(
             }
         features.append(feature)
     return features
+
+
+def build_unique_value_symbol() -> dict[str, Any]:
+    return deepcopy(DRAWING_INFO["renderer"]["symbol"])
 
 
 def layer_metadata() -> dict[str, Any]:
@@ -1085,3 +1176,61 @@ async def feature_service_query(request: Request) -> dict[str, Any]:
         )
         log_query_request(log_event)
         raise
+
+
+@app.api_route("/FeatureServer/0/generateRenderer", methods=["GET", "POST"])
+@app.api_route("/FeatureServer/0/generateRenderer/", methods=["GET", "POST"])
+@app.api_route(f"{ARCGIS_ALIAS_BASE}/0/generateRenderer", methods=["GET", "POST"])
+@app.api_route(f"{ARCGIS_ALIAS_BASE}/0/generateRenderer/", methods=["GET", "POST"])
+async def feature_service_generate_renderer(request: Request) -> dict[str, Any]:
+    params, _, _ = await read_request_params(request)
+    require_supported_format(params.get("f"))
+
+    classification_def_raw = params.get("classificationDef")
+    if not classification_def_raw:
+        raise HTTPException(status_code=400, detail="classificationDef is required.")
+
+    try:
+        classification_def = json.loads(classification_def_raw)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=400, detail="classificationDef must be valid JSON."
+        ) from exc
+
+    if not isinstance(classification_def, dict):
+        raise HTTPException(
+            status_code=400, detail="classificationDef must be a JSON object."
+        )
+
+    unique_value_fields = classification_def.get("uniqueValueFields") or []
+    if not unique_value_fields or not isinstance(unique_value_fields, list):
+        raise HTTPException(
+            status_code=400, detail="classificationDef.uniqueValueFields is required."
+        )
+
+    column = resolve_distinct_column(str(unique_value_fields[0]))
+    normalized_where = normalize_where(params.get("where"))
+
+    with psycopg.connect(get_database_url()) as connection:
+        distinct_values = fetch_distinct_values(
+            connection, column=column, where=normalized_where
+        )
+
+    return {
+        "type": "uniqueValue",
+        "field1": column,
+        "field2": None,
+        "field3": None,
+        "fieldDelimiter": ", ",
+        "defaultSymbol": None,
+        "defaultLabel": "Other",
+        "uniqueValueInfos": [
+            {
+                "value": value,
+                "label": str(value),
+                "description": "",
+                "symbol": build_unique_value_symbol(),
+            }
+            for value in distinct_values
+        ],
+    }

@@ -537,6 +537,202 @@ class ArcGISServiceContractTests(unittest.TestCase):
         self.assertIn("error", payload)
         self.assertEqual(payload["error"]["code"], 400)
 
+    def test_where_not_equal_operator(self) -> None:
+        response = self.client.get(
+            "/FeatureServer/0/query",
+            params={
+                "where": "gender <> 'F'",
+                "returnCountOnly": "true",
+                "f": "json",
+            },
+        )
+        self.assert_json_response(response)
+        self.assertEqual(response.json(), {"count": 2})
+
+    def test_where_in_operator(self) -> None:
+        response = self.client.get(
+            "/FeatureServer/0/query",
+            params={
+                "where": "level IN ('S2')",
+                "returnCountOnly": "true",
+                "f": "json",
+            },
+        )
+        self.assert_json_response(response)
+        self.assertEqual(response.json(), {"count": 2})
+
+    def test_where_not_in_operator(self) -> None:
+        response = self.client.get(
+            "/FeatureServer/0/query",
+            params={
+                "where": "level NOT IN ('S2')",
+                "returnCountOnly": "true",
+                "f": "json",
+            },
+        )
+        self.assert_json_response(response)
+        self.assertEqual(response.json(), {"count": 3})
+
+    def test_where_is_null_operator(self) -> None:
+        response = self.client.get(
+            "/FeatureServer/0/query",
+            params={
+                "where": "gender IS NULL",
+                "returnCountOnly": "true",
+                "f": "json",
+            },
+        )
+        self.assert_json_response(response)
+        self.assertEqual(response.json(), {"count": 0})
+
+    def test_where_is_not_null_operator(self) -> None:
+        response = self.client.get(
+            "/FeatureServer/0/query",
+            params={
+                "where": "gender IS NOT NULL",
+                "returnCountOnly": "true",
+                "f": "json",
+            },
+        )
+        self.assert_json_response(response)
+        self.assertEqual(response.json(), {"count": 3})
+
+    def test_where_empty_string_operator(self) -> None:
+        response = self.client.get(
+            "/FeatureServer/0/query",
+            params={
+                "where": "gender = ''",
+                "returnCountOnly": "true",
+                "f": "json",
+            },
+        )
+        self.assert_json_response(response)
+        self.assertEqual(response.json(), {"count": 0})
+
+    def test_where_combines_new_operator_with_and(self) -> None:
+        response = self.client.get(
+            "/FeatureServer/0/query",
+            params={
+                "where": "gender <> 'F' AND level = 'S1'",
+                "returnCountOnly": "true",
+                "f": "json",
+            },
+        )
+        self.assert_json_response(response)
+        self.assertEqual(response.json(), {"count": 2})
+
+    def test_where_like_operator_still_rejected(self) -> None:
+        response = self.client.get(
+            "/FeatureServer/0/query",
+            params={
+                "where": "level LIKE 'S%'",
+                "f": "json",
+            },
+        )
+        self.assert_json_response(response, status_code=400)
+        payload = response.json()
+        self.assertIn("error", payload)
+
+    def test_generate_renderer_gender_returns_unique_values(self) -> None:
+        response = self.client.get(
+            "/FeatureServer/0/generateRenderer",
+            params={
+                "classificationDef": '{"type":"uniqueValueDef","uniqueValueFields":["gender"]}',
+                "where": "1=1",
+                "f": "json",
+            },
+        )
+        self.assert_json_response(response)
+        payload = response.json()
+        self.assertEqual(payload["type"], "uniqueValue")
+        self.assertEqual(payload["field1"], "gender")
+        values = sorted(info["value"] for info in payload["uniqueValueInfos"])
+        self.assertEqual(values, ["F", "M"])
+
+    def test_generate_renderer_level_returns_unique_values(self) -> None:
+        response = self.client.get(
+            "/FeatureServer/0/generateRenderer",
+            params={
+                "classificationDef": '{"type":"uniqueValueDef","uniqueValueFields":["level"]}',
+                "where": "1=1",
+                "f": "json",
+            },
+        )
+        self.assert_json_response(response)
+        payload = response.json()
+        self.assertEqual(payload["type"], "uniqueValue")
+        self.assertEqual(payload["field1"], "level")
+        values = sorted(info["value"] for info in payload["uniqueValueInfos"])
+        self.assertEqual(values, ["S1", "S2"])
+
+    def test_generate_renderer_respects_where(self) -> None:
+        response = self.client.get(
+            "/FeatureServer/0/generateRenderer",
+            params={
+                "classificationDef": '{"type":"uniqueValueDef","uniqueValueFields":["gender"]}',
+                "where": "level = 'S2'",
+                "f": "json",
+            },
+        )
+        self.assert_json_response(response)
+        payload = response.json()
+        values = sorted(info["value"] for info in payload["uniqueValueInfos"])
+        self.assertEqual(values, ["F"])
+
+    def test_generate_renderer_unsupported_field_returns_400(self) -> None:
+        response = self.client.get(
+            "/FeatureServer/0/generateRenderer",
+            params={
+                "classificationDef": '{"type":"uniqueValueDef","uniqueValueFields":["postal_code"]}',
+                "where": "1=1",
+                "f": "json",
+            },
+        )
+        self.assert_json_response(response, status_code=400)
+        payload = response.json()
+        self.assertIn("error", payload)
+
+    def test_generate_renderer_missing_classification_def_returns_400(self) -> None:
+        response = self.client.get(
+            "/FeatureServer/0/generateRenderer",
+            params={
+                "where": "1=1",
+                "f": "json",
+            },
+        )
+        self.assert_json_response(response, status_code=400)
+        payload = response.json()
+        self.assertIn("error", payload)
+
+    def test_generate_renderer_malformed_json_returns_400(self) -> None:
+        response = self.client.get(
+            "/FeatureServer/0/generateRenderer",
+            params={
+                "classificationDef": "not-json",
+                "where": "1=1",
+                "f": "json",
+            },
+        )
+        self.assert_json_response(response, status_code=400)
+        payload = response.json()
+        self.assertIn("error", payload)
+
+    def test_generate_renderer_post_form_encoded(self) -> None:
+        response = self.client.post(
+            "/FeatureServer/0/generateRenderer",
+            data={
+                "classificationDef": '{"type":"uniqueValueDef","uniqueValueFields":["gender"]}',
+                "where": "1=1",
+                "f": "json",
+            },
+        )
+        self.assert_json_response(response)
+        payload = response.json()
+        self.assertEqual(payload["type"], "uniqueValue")
+        self.assertEqual(payload["field1"], "gender")
+        values = sorted(info["value"] for info in payload["uniqueValueInfos"])
+        self.assertEqual(values, ["F", "M"])
+
 
 class ParseOutSrTests(unittest.TestCase):
     def test_none_returns_default(self) -> None:
