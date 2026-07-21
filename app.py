@@ -17,7 +17,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from psycopg.rows import dict_row
-from psycopg.sql import Identifier, SQL
+from psycopg.sql import Composable, Identifier, SQL
 
 THRESHOLD = 5
 ENV_PATH = Path(__file__).with_name(".env")
@@ -287,9 +287,12 @@ def parse_out_sr(value: str | None) -> dict[str, int]:
             if not wkid:
                 wkid = decoded.get("latestWkid")
 
-            try:
-                wkid = int(wkid)
-            except (TypeError, ValueError):
+            if wkid is not None:
+                try:
+                    wkid = int(wkid)
+                except (TypeError, ValueError):
+                    wkid = None
+            else:
                 wkid = None
 
             if wkid in {102100, 3857}:
@@ -497,8 +500,10 @@ def parse_where_clause(where: str | None) -> list[tuple[str, str, Any]]:
     return filters
 
 
-def build_where_sql(filters: list[tuple[str, str, Any]]) -> tuple[SQL, list[Any]]:
-    clauses = [SQL("1=1")]
+def build_where_sql(
+    filters: list[tuple[str, str, Any]],
+) -> tuple[Composable, list[Any]]:
+    clauses: list[Composable] = [SQL("1=1")]
     params: list[Any] = []
     for column, operator, value in filters:
         col_ident = Identifier(column)
